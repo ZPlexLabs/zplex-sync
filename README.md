@@ -22,10 +22,13 @@ java -jar build/libs/zplex-sync.jar
 
 # Run with the dev overrides (application.dev.properties)
 java -jar build/libs/zplex-sync.jar --dev
+
+# Also re-fetch and overwrite the metadata of every already-indexed title
+java -jar build/libs/zplex-sync.jar --refresh-metadata
 ```
 
 Entry point: `zechs.zplex.sync.MainKt` → `IndexingService()` runs genres, movies, shows,
-then filter caches, and exits.
+(metadata refresh when `--refresh-metadata` is passed), then filter caches, and exits.
 
 The schema in `src/main/resources/setup-db.sql` also defines the read-side query functions
 `search_media` and `count_media`. Both accept trailing per-user access params
@@ -35,6 +38,40 @@ blacklisted titles. The daily suggestions function `fetch_titles_for_today` take
 access params (`p_allow_movies`, `p_allow_shows`, `p_allowed_ratings`, `p_allow_unrated`,
 `p_unrated_ratings`, `p_movie_blacklist`, `p_show_blacklist`) so per-user library flags,
 rating ceiling, and per-type blacklist are applied to the two-type suggestion pool.
+
+## Metadata refresh (monthly)
+
+Normal runs only fetch metadata for **new** Drive files. `--refresh-metadata` additionally
+re-fetches TMDB/OMDB data for every title already in the catalog and overwrites it in place,
+then rebuilds `movie_details_mv` / `show_details_mv` and the filter caches:
+
+- **Movies / shows:** title, plot, tagline, IMDb rating + votes (OMDB), release date/year(s),
+  parental rating, runtime, poster, backdrop, logo, trailer, director, genres, studios
+  (studio name/logo/country are upserted), cast, crew and external links.
+- **Seasons:** name, release date/year, poster.
+- **Episodes:** title, overview, runtime, air date, still (thumbnail).
+- **Kept as-is:** ids, Drive file links (`file_id`), season/episode numbering and parent links,
+  and the Drive `modified_time`.
+
+Each title is refreshed in its own transaction; a failing title is logged and skipped. When OMDB
+has no data for a show, its seasons and episodes (TMDB-only) are still refreshed.
+
+## GitHub Actions workflows
+
+| Workflow | File | Triggers | Runs |
+| --- | --- | --- | --- |
+| `build and run` | `.github/workflows/build_run.yml` | manual (daily cron kept commented out) | indexing only |
+| `refresh metadata` | `.github/workflows/refresh_metadata.yml` | monthly cron `0 3 1 * *` (1st, 03:00 UTC) + manual | indexing, then `--refresh-metadata` |
+
+Both call the reusable `.github/workflows/sync.yml` (build the jar, then run it with the
+repository secrets), so build steps and secrets live in one place. Each can be turned off on its
+own from the repository's **Actions** tab (select the workflow → **⋯** → **Disable workflow**);
+`sync.yml` has no trigger of its own and should stay enabled. The two share the `zplex-sync`
+concurrency group, so a run of one waits for a running one of the other instead of writing to
+the database at the same time.
+
+GitHub only runs schedules from the default branch, and disables them in public repositories
+after 60 days without repository activity.
 
 ## Configuration
 
