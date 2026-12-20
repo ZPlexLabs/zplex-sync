@@ -56,6 +56,13 @@ then rebuilds `movie_details_mv` / `show_details_mv` and the filter caches:
 Each title is refreshed in its own transaction; a failing title is logged and skipped. When OMDB
 has no data for a show, its seasons and episodes (TMDB-only) are still refreshed.
 
+After each completed indexing run (including metadata refresh runs), the Redis/Valkey string key
+`zplex:sync:last_completed_at_ms` contains the completion time as a Unix timestamp in milliseconds.
+Clients can read it with `GET` and compare it to their previously observed value. The key has no
+expiry and may be absent before the first completed run. It is updated even if nothing changed or
+individual titles were logged and skipped; a run that aborts before the cache update does not
+advance it, even if it already made partial database changes.
+
 ## GitHub Actions workflows
 
 | Workflow | File | Triggers | Runs |

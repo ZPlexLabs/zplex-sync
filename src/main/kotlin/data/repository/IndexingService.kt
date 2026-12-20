@@ -135,6 +135,9 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
                 println()
             }
             updateFiltersCache()
+            val completedAt = System.currentTimeMillis()
+            redis.set("zplex:sync:last_completed_at_ms", completedAt.toString())
+            println("[REDIS] Updated last completed sync time: $completedAt")
             println("Indexing service ended.")
         } finally {
             redis.close()
