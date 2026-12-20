@@ -11,6 +11,10 @@ fun main(args: Array<String>) {
     if (profile != null) {
         System.setProperty("app.env", profile)
     }
-    IndexingService(refreshMetadata = args.contains("--refresh-metadata")).invoke()
+    IndexingService(
+        refreshMetadata = "--refresh-metadata" in args,
+        dryRun = "--dry-run" in args,
+        allowLargeDeletions = "--allow-large-deletions" in args
+    ).invoke()
     exitProcess(0)
 }

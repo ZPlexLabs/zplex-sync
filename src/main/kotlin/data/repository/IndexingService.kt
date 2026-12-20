@@ -40,7 +40,11 @@ import java.util.Date
 import java.util.Locale
 
 
-class IndexingService(private val refreshMetadata: Boolean = false) {
+class IndexingService(
+    private val refreshMetadata: Boolean = false,
+    private val dryRun: Boolean = false,
+    private val allowLargeDeletions: Boolean = false
+) {
 
     private data class Info(
         val name: String,
@@ -103,18 +107,33 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
         GsonBuilder().create()
     }
 
-    private val redis by lazy {
-        RedisConfig.buildClient()
-    }
+    private val redisClient = lazy { RedisConfig.buildClient() }
+    private val redis by redisClient
 
     operator fun invoke() {
         try {
             println("Indexing service started.")
+            if (dryRun) tmdbRepository.getConnection().isReadOnly = true
+            val movies = planMovies()
+            val shows = planShows()
+            val blockedLibraries = listOf("Movies" to movies.requiresConfirmation, "Shows" to shows.requiresConfirmation)
+                .filter { it.second }
+                .map { it.first }
+            if (blockedLibraries.isNotEmpty()) {
+                val message = "Large deletion plan for ${blockedLibraries.joinToString()}; verify the Drive folders first."
+                if (!dryRun && !allowLargeDeletions) error("$message Use --allow-large-deletions to proceed.")
+                println("[WARN] $message")
+            }
+            if (dryRun) {
+                println("Dry run complete. No database or cache writes were made.")
+                return
+            }
+
             updateGenreList()
             println()
-            indexMovies()
+            indexMovies(movies)
             println()
-            indexShows()
+            indexShows(shows)
             println()
             if (refreshMetadata) {
                 refreshMoviesMetadata()
@@ -128,8 +147,11 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
             println("[REDIS] Updated last completed sync time: $completedAt")
             println("Indexing service ended.")
         } finally {
-            redis.close()
-            tmdbRepository.disconnect()
+            try {
+                if (redisClient.isInitialized()) redis.close()
+            } finally {
+                tmdbRepository.disconnect()
+            }
         }
     }
 
@@ -177,46 +199,29 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
         println("Genre synchronization ended.")
     }
 
-    private fun syncFiles(remoteFiles: List<File>, databaseFiles: List<DriveFile>): List<File> {
-        println("Beginning file synchronization...")
-
-        val commonFiles = remoteFiles.filter { file -> databaseFiles.any { it.id == file.id } }
-        val newFiles = remoteFiles.filter { file -> databaseFiles.none { it.id == file.id } }
-        val deleteFileId = databaseFiles
-            .filter { dbFile -> remoteFiles.none { it.id == dbFile.id } }
-            .map { it.id }
-
-        val updateFiles = commonFiles.filter { remoteFile ->
-            val dbFile = databaseFiles.first { it.id == remoteFile.id }
-            dbFile.modifiedTime != remoteFile.modifiedTime.value
-        }
-        println("Number of files to be updated: ${updateFiles.size}")
-        println("Number of new files to be inserted: ${newFiles.size}")
-        println("Number of files to be deleted: ${deleteFileId.size}")
-
-        tmdbRepository.updateModifiedTime(updateFiles)
-        tmdbRepository.deleteFiles(deleteFileId)
-        println("File synchronization ended.")
-
-        return newFiles
+    private fun planMovies(): FileReconciliation<File> {
+        val files = driveRepository.getFiles(AppConfig.get("movies.folder"), foldersOnly = false)
+            .filter { it.mimeType.startsWith("video/") }
+        return FileReconciliation.plan(files, tmdbRepository.getAllMoviesFiles()) { it }
+            .also { it.printSummary("Movies", dryRun) { file -> file } }
     }
 
-    private fun indexMovies() {
+    private fun planShows(): FileReconciliation<DrivePathFile> {
+        val files = driveRepository.getAllFilesRecursively(AppConfig.get("shows.folder"))
+        return FileReconciliation.plan(files, tmdbRepository.getAllEpisodesFiles()) { it.file }
+            .also { it.printSummary("Shows", dryRun) { file -> file.file } }
+    }
+
+    private fun applyFileChanges(plan: FileReconciliation<*>) {
+        tmdbRepository.updateModifiedTime(plan.modifiedFiles)
+        tmdbRepository.deleteFiles(plan.missingFiles.map { it.id })
+    }
+
+    private fun indexMovies(plan: FileReconciliation<File>) {
         try {
             println("Beginning indexing movies...")
-
-            val movieFiles = driveRepository.getFiles(
-                folderId = AppConfig.get("movies.folder"),
-                foldersOnly = false
-            ).filter { it.mimeType.startsWith("video/") }
-
-            // Sync files
-            val newFiles = syncFiles(
-                remoteFiles = movieFiles,
-                databaseFiles = tmdbRepository.getAllMoviesFiles()
-            )
-            // Processing movies
-            processMovies(newFiles)
+            applyFileChanges(plan)
+            processMovies(plan.newFiles)
             refreshMoviesView()
         } finally {
             println("Ended indexing movies")
@@ -314,43 +319,12 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
         )
     }
 
-    private fun indexShows() {
+    private fun indexShows(plan: FileReconciliation<DrivePathFile>) {
         try {
             println("Beginning indexing shows...")
-
-            val remoteFiles = driveRepository.getAllFilesRecursively(folderId = AppConfig.get("shows.folder"))
-            println("[GOOGLE DRIVE] Number of files found: ${remoteFiles.size} in the shows folder.")
-
-            // Sync files
-            println("Beginning file synchronization...")
-
-            val databaseFiles = tmdbRepository.getAllEpisodesFiles()
-            val newFiles = remoteFiles.filter { file -> databaseFiles.none { it.id == file.file.id } }
-            val deleteFileId = databaseFiles
-                .filter { dbFile -> remoteFiles.none { it.file.id == dbFile.id } }
-                .map { it.id }
-            println("Number of new files to be inserted: ${newFiles.size}")
-            println("Number of files to be deleted: ${deleteFileId.size}")
-
-            if (deleteFileId.isNotEmpty()) {
-                println("[DATABASE EXECUTION] Deleting ${deleteFileId.size} files from the database.")
-                tmdbRepository.deleteFiles(deleteFileId)
-            }
-            val updateTheseFiles = remoteFiles
-                .filterNot { remoteFile ->
-                    newFiles.any { newFile -> newFile.file.id == remoteFile.file.id }
-                }
-                .mapNotNull { remoteFile ->
-                    val dbFile = databaseFiles.find { it.id == remoteFile.file.id }
-                    if (dbFile?.modifiedTime != remoteFile.file.modifiedTime.value) remoteFile.file else null
-                }
-            println("[DATABASE EXECUTION] ${updateTheseFiles.size} files need to be updated.")
-            tmdbRepository.updateModifiedTime(updateTheseFiles)
+            applyFileChanges(plan)
             syncModifiedTime()
-            println("File synchronization ended.")
-
-            // Processing shows
-            processShows(newFiles)
+            processShows(plan.newFiles)
             refreshShowsView()
         } finally {
             println("Ended indexing shows")

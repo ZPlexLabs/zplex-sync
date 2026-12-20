@@ -800,7 +800,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving files: ${e.message}")
+            throw SQLException("Unable to read the catalog files for reconciliation", e)
         }
         return files
     }

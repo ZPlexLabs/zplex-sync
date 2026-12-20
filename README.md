@@ -25,7 +25,16 @@ java -jar build/libs/zplex-sync.jar --dev
 
 # Also re-fetch and overwrite the metadata of every already-indexed title
 java -jar build/libs/zplex-sync.jar --refresh-metadata
+
+# Preview file reconciliation without writing to PostgreSQL or Redis
+java -jar build/libs/zplex-sync.jar --dry-run
 ```
+
+Both libraries are planned before any writes. The dry run lists file-level candidates
+for insertion, timestamp updates and deletion; it does not verify metadata or refresh
+caches. A normal run stops if a library would lose every existing file, at least 100
+files, or at least 10 files and 25% of the library. Inspect a dry run first, then use
+`--allow-large-deletions` only if those deletions are intentional.
 
 Entry point: `zechs.zplex.sync.MainKt` → `IndexingService()` runs genres, movies, shows,
 (metadata refresh when `--refresh-metadata` is passed), then filter caches, and exits.
