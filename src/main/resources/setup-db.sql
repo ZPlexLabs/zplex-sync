@@ -177,30 +177,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE OR REPLACE FUNCTION delete_related_movie_data()
-    RETURNS TRIGGER AS
-$$
-BEGIN
-    DELETE FROM movie_casts WHERE id = OLD.id;
-    DELETE FROM movie_crews WHERE id = OLD.id;
-    DELETE FROM studios WHERE id = OLD.id;
-    DELETE FROM movie_external_links WHERE id = OLD.id;
-    RETURN OLD;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE OR REPLACE FUNCTION delete_related_show_data()
-    RETURNS TRIGGER AS
-$$
-BEGIN
-    DELETE FROM show_casts WHERE id = OLD.id;
-    DELETE FROM show_crews WHERE id = OLD.id;
-    DELETE FROM studios WHERE id = OLD.id;
-    DELETE FROM show_external_links WHERE id = OLD.id;
-    RETURN OLD;
-END;
-$$ LANGUAGE plpgsql;
-
 -- Triggers (safe recreate)
 DROP TRIGGER IF EXISTS check_episodes_before_season_delete ON episodes;
 CREATE TRIGGER check_episodes_before_season_delete
@@ -216,19 +192,11 @@ CREATE TRIGGER check_seasons_before_show_delete
     FOR EACH ROW
 EXECUTE FUNCTION delete_show_if_no_seasons();
 
+-- Title-owned rows already cascade via foreign keys. Studios are shared.
 DROP TRIGGER IF EXISTS delete_related_movie_data_trigger ON movies;
-CREATE TRIGGER delete_related_movie_data_trigger
-    AFTER DELETE
-    ON movies
-    FOR EACH ROW
-EXECUTE FUNCTION delete_related_movie_data();
-
 DROP TRIGGER IF EXISTS delete_related_show_data_trigger ON shows;
-CREATE TRIGGER delete_related_show_data_trigger
-    AFTER DELETE
-    ON shows
-    FOR EACH ROW
-EXECUTE FUNCTION delete_related_show_data();
+DROP FUNCTION IF EXISTS delete_related_movie_data();
+DROP FUNCTION IF EXISTS delete_related_show_data();
 
 -- Suggestions API and search/count functions
 DROP FUNCTION IF EXISTS fetch_titles_for_today(int);

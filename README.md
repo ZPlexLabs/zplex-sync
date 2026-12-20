@@ -39,6 +39,11 @@ access params (`p_allow_movies`, `p_allow_shows`, `p_allowed_ratings`, `p_allow_
 `p_unrated_ratings`, `p_movie_blacklist`, `p_show_blacklist`) so per-user library flags,
 rating ceiling, and per-type blacklist are applied to the two-type suggestion pool.
 
+For an existing database, apply
+[`001_preserve_shared_studios.sql`](src/main/resources/migrations/001_preserve_shared_studios.sql)
+before the next sync. This removes obsolete title-delete triggers; title-owned rows still
+cascade through foreign keys, and shared studio records are retained.
+
 ## Metadata refresh (monthly)
 
 Normal runs only fetch metadata for **new** Drive files. `--refresh-metadata` additionally
