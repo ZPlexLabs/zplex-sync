@@ -4,11 +4,6 @@ import com.google.api.services.drive.model.File
 import com.google.gson.GsonBuilder
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.sync.Semaphore
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -44,7 +39,6 @@ import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.CancellationException
 
 
 class IndexingService(private val refreshMetadata: Boolean = false) {
@@ -100,13 +94,8 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
             .create(OmdbApi::class.java)
     }
 
-    private val coroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val semaphore = Semaphore(100)
-
     private val driveRepository = DriveRepository(
-        drive = GoogleDrive(applicationName = "ZPlex Agent"),
-        semaphore = semaphore,
-        scope = coroutineScope
+        driveService = { GoogleDrive(applicationName = "ZPlex Agent").service }
     )
     private val tmdbRepository = TmdbRepository(tmdbApi)
     private val omdbRepository = OmdbRepository(omdbApi)
@@ -142,7 +131,6 @@ class IndexingService(private val refreshMetadata: Boolean = false) {
         } finally {
             redis.close()
             tmdbRepository.disconnect()
-            coroutineScope.cancel(CancellationException("Indexing Service has finished executing"))
         }
     }
 
