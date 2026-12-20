@@ -11,10 +11,10 @@ fun main(args: Array<String>) {
     if (profile != null) {
         System.setProperty("app.env", profile)
     }
-    IndexingService(
+    val complete = IndexingService(
         refreshMetadata = "--refresh-metadata" in args,
         dryRun = "--dry-run" in args,
         allowLargeDeletions = "--allow-large-deletions" in args
     ).invoke()
-    exitProcess(0)
+    exitProcess(if (complete) 0 else 2)
 }

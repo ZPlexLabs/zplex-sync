@@ -82,6 +82,11 @@ expiry and may be absent before the first completed run. It is updated even if n
 individual titles were logged and skipped; a run that aborts before the cache update does not
 advance it, even if it already made partial database changes.
 
+The CLI prints per-phase counts for succeeded, skipped, failed and partially processed
+titles. `SUCCESS` exits with code 0; `PARTIAL` exits with code 2 after publishing caches
+and the completion timestamp, so GitHub Actions flags the run. A fatal error aborts
+with code 1. The timestamp indicates publication, not that every title succeeded.
+
 ## GitHub Actions workflows
 
 | Workflow | File | Triggers | Runs |

@@ -55,7 +55,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving genres: ${e.message}")
+            throw SQLException("Unable to read genres", e)
         }
         return genres
     }
@@ -87,15 +87,15 @@ class TmdbRepository(
             connection.commit()
             println("Transaction committed successfully")
         } catch (e: SQLException) {
-            connection.rollback()
-            e.printStackTrace()
+            rollback(connection, e)
+            throw e
         } finally {
             try {
                 insertGenreStmt?.close()
             } catch (ex: SQLException) {
                 ex.printStackTrace()
             } finally {
-                connection.autoCommit = true
+                if (!connection.isClosed) connection.autoCommit = true
             }
         }
     }
@@ -265,9 +265,9 @@ class TmdbRepository(
             connection.commit()
 
             println("Transaction committed successfully")
-        } catch (e: SQLException) {
-            connection.rollback()
-            e.printStackTrace()
+        } catch (e: Exception) {
+            rollback(connection, e)
+            throw e
         } finally {
             try {
                 insertMovieStmt?.close()
@@ -279,7 +279,7 @@ class TmdbRepository(
             } catch (ex: SQLException) {
                 ex.printStackTrace()
             } finally {
-                connection.autoCommit = true
+                if (!connection.isClosed) connection.autoCommit = true
             }
         }
     }
@@ -323,20 +323,15 @@ class TmdbRepository(
             connection.commit()
             println("Updated ${files.size} files")
         } catch (e: SQLException) {
-            println("Error occurred while updating movies: ${e.message}")
-            try {
-                connection.rollback() // Rollback the transaction if an error occurs
-                println("Transaction rolled back due to an error.")
-            } catch (ex: SQLException) {
-                ex.printStackTrace()
-            }
+            rollback(connection, e)
+            throw SQLException("Unable to update file timestamps", e)
         } finally {
             try {
                 updateStatement?.close()
             } catch (ex: SQLException) {
                 ex.printStackTrace()
             }
-            connection.autoCommit = true
+            if (!connection.isClosed) connection.autoCommit = true
         }
     }
 
@@ -551,9 +546,9 @@ class TmdbRepository(
 
             connection.commit()
             println("Transaction committed successfully")
-        } catch (e: SQLException) {
-            connection.rollback()
-            e.printStackTrace()
+        } catch (e: Exception) {
+            rollback(connection, e)
+            throw e
         } finally {
             try {
                 insertShowStmt?.close()
@@ -567,7 +562,7 @@ class TmdbRepository(
             } catch (ex: SQLException) {
                 ex.printStackTrace()
             } finally {
-                connection.autoCommit = true
+                if (!connection.isClosed) connection.autoCommit = true
             }
         }
     }
@@ -586,7 +581,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving shows: ${e.message}")
+            throw SQLException("Unable to read shows", e)
         }
         return shows
     }
@@ -611,20 +606,15 @@ class TmdbRepository(
             connection.commit()
             println("Updated ${shows.size} shows")
         } catch (e: SQLException) {
-            println("Error occurred while updating movies: ${e.message}")
-            try {
-                connection.rollback() // Rollback the transaction if an error occurs
-                println("Transaction rolled back due to an error.")
-            } catch (ex: SQLException) {
-                ex.printStackTrace()
-            }
+            rollback(connection, e)
+            throw SQLException("Unable to update show timestamps", e)
         } finally {
             try {
                 updateStatement?.close()
             } catch (ex: SQLException) {
                 ex.printStackTrace()
             }
-            connection.autoCommit = true
+            if (!connection.isClosed) connection.autoCommit = true
         }
     }
 
@@ -677,7 +667,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving common genres from shows table: ${e.message}")
+            throw SQLException("Unable to read common $type genres", e)
         }
         return genres.toList()
     }
@@ -710,7 +700,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving common parental ratings from shows table: ${e.message}")
+            throw SQLException("Unable to read common $type studios", e)
         }
         return studios.toList()
     }
@@ -740,7 +730,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving common parental ratings from shows table: ${e.message}")
+            throw SQLException("Unable to read common $type parental ratings", e)
         }
         return ratings.toList()
     }
@@ -763,7 +753,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving common years: ${e.message}")
+            throw SQLException("Unable to read common $type years", e)
         }
         return years.toList()
     }
@@ -782,7 +772,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving shows: ${e.message}")
+            throw SQLException("Unable to read season IDs", e.sqlState, e)
         }
         return seasonIds
     }
@@ -1020,7 +1010,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving $label: ${e.message}")
+            throw SQLException("Unable to read $label", e)
         }
         return rows
     }
@@ -1037,15 +1027,25 @@ class TmdbRepository(
             connection.commit()
             true
         } catch (e: Exception) {
-            try {
-                connection.rollback()
-            } catch (ex: SQLException) {
-                ex.printStackTrace()
-            }
+            rollback(connection, e)
             println("[ERROR] Transaction rolled back: ${e.message}")
             false
         } finally {
-            connection.autoCommit = true
+            if (!connection.isClosed) connection.autoCommit = true
+        }
+    }
+
+    private fun rollback(connection: Connection, failure: Exception) {
+        try {
+            connection.rollback()
+        } catch (rollbackFailure: SQLException) {
+            failure.addSuppressed(rollbackFailure)
+            try {
+                connection.close()
+            } catch (closeFailure: SQLException) {
+                failure.addSuppressed(closeFailure)
+            }
+            throw java.sql.SQLNonTransientConnectionException("Database transaction could not be rolled back", failure)
         }
     }
 
@@ -1162,8 +1162,7 @@ class TmdbRepository(
             }
             println("Deleted ${deleteIds.size} files")
         } catch (e: SQLException) {
-            println("Error occurred while deleting files: ${e.message}")
-            e.nextException
+            throw SQLException("Unable to delete missing files", e)
         }
     }
 
