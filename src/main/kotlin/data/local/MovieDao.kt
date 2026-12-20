@@ -8,6 +8,12 @@ interface MovieDao {
 
     fun upsertMovie(movie: Movie, file: DriveFile)
 
+    /** @return tmdbId -> fileId of every indexed movie. */
+    fun getAllMovieFileIds(): Map<Int, String>
+
+    /** Overwrites the stored metadata of an existing movie; returns true when committed. */
+    fun refreshMovie(movie: Movie): Boolean
+
     fun getCommonMovieGenres() : List<Genre>
     fun getCommonMovieStudios(): List<Pair<Int, String>>
     fun getCommonMovieParentalRatings(): List<String>

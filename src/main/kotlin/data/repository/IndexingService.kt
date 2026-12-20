@@ -16,11 +16,15 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import zechs.zplex.sync.data.model.DriveFile
 import zechs.zplex.sync.data.model.DrivePathFile
 import zechs.zplex.sync.data.model.Episode
+import zechs.zplex.sync.data.model.EpisodeRef
 import zechs.zplex.sync.data.model.Movie
 import zechs.zplex.sync.data.model.Season
+import zechs.zplex.sync.data.model.SeasonRef
 import zechs.zplex.sync.data.model.Show
 import zechs.zplex.sync.data.model.omdb.OmdbTvResponse
+import zechs.zplex.sync.data.model.tmdb.MovieResponse
 import zechs.zplex.sync.data.model.tmdb.SeasonEpisode
+import zechs.zplex.sync.data.model.tmdb.SeasonResponse
 import zechs.zplex.sync.data.model.tmdb.TvResponse
 import zechs.zplex.sync.data.model.tmdb.TvSeason
 import zechs.zplex.sync.data.remote.OmdbApi
@@ -43,7 +47,7 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 
 
-class IndexingService {
+class IndexingService(private val refreshMetadata: Boolean = false) {
 
     private data class Info(
         val name: String,
@@ -124,6 +128,12 @@ class IndexingService {
             println()
             indexShows()
             println()
+            if (refreshMetadata) {
+                refreshMoviesMetadata()
+                println()
+                refreshShowsMetadata()
+                println()
+            }
             updateFiltersCache()
             println("Indexing service ended.")
         } finally {
@@ -265,21 +275,38 @@ class IndexingService {
     private fun insertNewMovie(videoFile: Info, driveFile: File) {
         println("New movie: ${videoFile.name}, inserting into the database.")
 
-        val movieResponse = tmdbRepository.fetchMovie(videoFile.tmdbId)
+        val movie = buildMovie(videoFile.tmdbId, videoFile.fileId) ?: return
+        val file = DriveFile(
+            id = videoFile.fileId,
+            name = videoFile.fileName,
+            size = videoFile.fileSize!!,
+            modifiedTime = driveFile.modifiedTime.value
+        )
+        tmdbRepository.upsertMovie(movie, file)
+    }
+
+    /** Fetches TMDB + OMDB metadata of a movie; returns null (after logging) when either source has none. */
+    private fun buildMovie(tmdbId: Int, fileId: String): Movie? {
+        // Retrofit yields a null body for non-2xx responses (e.g. title removed from TMDB)
+        val movieResponse: MovieResponse? = tmdbRepository.fetchMovie(tmdbId)
+        if (movieResponse == null) {
+            println("[ERROR] TMDB response not found for movie - $tmdbId")
+            return null
+        }
         val imdbId = movieResponse.external_ids
             ?.getOrDefault("imdb_id", null)
             ?: run {
                 println("[ERROR] IMDB ID not found for - ${movieResponse.title}")
-                return
+                return null
             }
 
         val omdbResponse = omdbRepository.fetchMovieById(imdbId)
             ?: run {
                 println("[ERROR] OMDB response not found for - ${movieResponse.title}")
-                return
+                return null
             }
 
-        val movie = Movie(
+        return Movie(
             id = movieResponse.id,
             imdbId = omdbResponse.imdbID,
             imdbRating = omdbResponse.imdbRating?.nullIfNAOrElse { it.replace(",", "").toDouble() },
@@ -302,15 +329,8 @@ class IndexingService {
             externalLinks = movieResponse.getExternalLinks(),
             title = omdbResponse.Title,
             collectionId = movieResponse.belongs_to_collection?.id,
-            fileId = videoFile.fileId
+            fileId = fileId
         )
-        val file = DriveFile(
-            id = videoFile.fileId,
-            name = videoFile.fileName,
-            size = videoFile.fileSize!!,
-            modifiedTime = driveFile.modifiedTime.value
-        )
-        tmdbRepository.upsertMovie(movie, file)
     }
 
     private fun indexShows() {
@@ -419,7 +439,7 @@ class IndexingService {
                     return@forEach
                 }
 
-                val show = createShow(tvResponse, omdbResponse, driveShowFolder)
+                val show = createShow(tvResponse, omdbResponse, driveShowFolder.modifiedTime.value)
                 val (seasonsToBeInserted, episodesToBeInserted, filesToBeInserted) =
                     processSeasonsAndEpisodes(tvResponse, omdbResponse, files, showFolder.tmdbId)
 
@@ -494,7 +514,7 @@ class IndexingService {
                         episodeMap[formatSeasonEpisodeLabel(episodeInfo.seasonNumber, episodeInfo.episodeNumber)]
 
                     foundEpisode?.let {
-                        val episode = createEpisode(foundEpisode, tmdbSeason.id, file)
+                        val episode = createEpisode(foundEpisode, tmdbSeason.id, file.file.id)
                         episodesToBeInserted.add(episode)
                         filesToBeInserted.add(createDriveFile(file))
                     } ?: logError("Episode not found", file.path)
@@ -512,7 +532,7 @@ class IndexingService {
     private fun createEpisode(
         foundEpisode: SeasonEpisode,
         seasonId: Int,
-        file: DrivePathFile
+        fileId: String
     ): Episode {
         return Episode(
             id = foundEpisode.id,
@@ -524,7 +544,7 @@ class IndexingService {
             overview = foundEpisode.overview,
             airdate = foundEpisode.air_date?.nullIfNAOrElse { parseDateToEpoch(it, "yyyy-MM-dd") },
             runtime = foundEpisode.runtime,
-            fileId = file.file.id
+            fileId = fileId
         )
     }
 
@@ -580,7 +600,7 @@ class IndexingService {
     private fun createShow(
         tvResponse: TvResponse,
         omdbResponse: OmdbTvResponse,
-        driveShowFolder: File
+        modifiedTime: Long
     ): Show {
         return Show(
             id = tvResponse.id,
@@ -605,7 +625,7 @@ class IndexingService {
             studios = tvResponse.production_companies?.map { it.toStudio() } ?: emptyList(),
             externalLinks = tvResponse.getExternalLinks(),
             title = omdbResponse.Title,
-            modifiedTime = driveShowFolder.modifiedTime.value
+            modifiedTime = modifiedTime
         )
     }
 
@@ -619,6 +639,120 @@ class IndexingService {
         val seasonNumber: Int,
         val episodeNumber: Int,
     )
+
+    /**
+     * Re-fetches TMDB + OMDB metadata of every indexed movie and overwrites the stored values
+     * (ids and the linked Drive file are kept). Runs only with `--refresh-metadata`.
+     */
+    private fun refreshMoviesMetadata() {
+        println("Beginning movie metadata refresh...")
+        val movies = tmdbRepository.getAllMovieFileIds()
+        println("Number of movies to be refreshed: ${movies.size}")
+
+        var refreshed = 0
+        movies.forEach { (tmdbId, fileId) ->
+            try {
+                val movie = buildMovie(tmdbId, fileId) ?: return@forEach
+                if (movie.id != tmdbId) {
+                    logError("TMDB returned a different movie id", tmdbId, movie.id)
+                    return@forEach
+                }
+                if (tmdbRepository.refreshMovie(movie)) {
+                    refreshed++
+                    println("[REFRESH] Movie: ${movie.title} ($tmdbId)")
+                }
+            } catch (e: Exception) {
+                logError("Refreshing movie failed", tmdbId, e.message)
+            }
+        }
+
+        println("Movie metadata refresh ended: $refreshed of ${movies.size} movies refreshed.")
+        refreshMoviesView()
+    }
+
+    /**
+     * Re-fetches TMDB + OMDB metadata of every indexed show, and TMDB metadata of its indexed seasons
+     * and episodes, then overwrites the stored values (ids, numbering and Drive links are kept).
+     * Runs only with `--refresh-metadata`.
+     */
+    private fun refreshShowsMetadata() {
+        println("Beginning show metadata refresh...")
+        val shows = tmdbRepository.getAllShowModifiedTimes()
+        val seasonsByShow = tmdbRepository.getAllSeasonRefs().groupBy { it.showId }
+        val episodesBySeason = tmdbRepository.getAllEpisodeRefs().groupBy { it.seasonId }
+        println("Number of shows to be refreshed: ${shows.size}")
+
+        var refreshed = 0
+        shows.forEach { (tmdbId, modifiedTime) ->
+            try {
+                val dbSeasons = seasonsByShow[tmdbId].orEmpty()
+                if (refreshShowMetadata(tmdbId, modifiedTime, dbSeasons, episodesBySeason)) {
+                    refreshed++
+                }
+            } catch (e: Exception) {
+                logError("Refreshing show failed", tmdbId, e.message)
+            }
+        }
+
+        println("Show metadata refresh ended: $refreshed of ${shows.size} shows refreshed.")
+        refreshShowsView()
+    }
+
+    private fun refreshShowMetadata(
+        tmdbId: Int,
+        modifiedTime: Long,
+        dbSeasons: List<SeasonRef>,
+        episodesBySeason: Map<Int, List<EpisodeRef>>
+    ): Boolean {
+        // Retrofit yields a null body for non-2xx responses (e.g. title removed from TMDB)
+        val tvResponse: TvResponse? = tmdbRepository.fetchShow(tmdbId)
+        if (tvResponse == null || tvResponse.id != tmdbId) {
+            logError("TMDB response not found for show", tmdbId)
+            return false
+        }
+
+        // Seasons and episodes are TMDB-only, so they are still refreshed when the show row can't be
+        val show = try {
+            val imdbId = tvResponse.external_ids?.get("imdb_id") ?: error("IMDB ID not found")
+            val omdbResponse = omdbRepository.fetchTvById(imdbId) ?: error("OMDB response not found ($imdbId)")
+            createShow(tvResponse, omdbResponse, modifiedTime)
+        } catch (e: Exception) {
+            logError("Show details not refreshed, refreshing seasons and episodes only", tvResponse.name, e.message)
+            null
+        }
+        val showName = show?.title ?: tvResponse.name.orEmpty()
+
+        val seasons = mutableListOf<Season>()
+        val episodes = mutableListOf<Episode>()
+        dbSeasons.forEach seasonLoop@{ dbSeason ->
+            val tmdbSeason = tvResponse.seasons?.firstOrNull { it.id == dbSeason.id } ?: run {
+                logError("Season not found on TMDB", showName, dbSeason.seasonNumber)
+                return@seasonLoop
+            }
+            seasons.add(createSeason(tmdbSeason, showName, tmdbId))
+
+            val dbEpisodes = episodesBySeason[dbSeason.id].orEmpty()
+            if (dbEpisodes.isEmpty()) return@seasonLoop
+
+            val seasonResponse: SeasonResponse? = tmdbRepository.fetchSeason(tmdbId, dbSeason.seasonNumber)
+            val tmdbEpisodes = seasonResponse?.episodes?.associateBy { it.id } ?: run {
+                logError("Season episodes not found on TMDB", showName, dbSeason.seasonNumber)
+                return@seasonLoop
+            }
+            dbEpisodes.forEach { dbEpisode ->
+                val tmdbEpisode = tmdbEpisodes[dbEpisode.id]
+                if (tmdbEpisode != null) {
+                    episodes.add(createEpisode(tmdbEpisode, dbSeason.id, dbEpisode.fileId))
+                } else {
+                    logError("Episode not found on TMDB", showName, dbEpisode.id)
+                }
+            }
+        }
+
+        if (!tmdbRepository.refreshShow(show, seasons, episodes)) return false
+        println("[REFRESH] Show: $showName ($tmdbId) - ${seasons.size} seasons, ${episodes.size} episodes")
+        return true
+    }
 
     private fun updateFiltersCache() {
         updateShowGenresCache()

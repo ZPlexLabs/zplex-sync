@@ -5,14 +5,20 @@ import zechs.zplex.sync.data.local.Database
 import zechs.zplex.sync.data.local.FileDao
 import zechs.zplex.sync.data.local.MovieDao
 import zechs.zplex.sync.data.local.ShowDao
+import zechs.zplex.sync.data.model.Cast
+import zechs.zplex.sync.data.model.Crew
 import zechs.zplex.sync.data.model.DriveFile
 import zechs.zplex.sync.data.model.Episode
+import zechs.zplex.sync.data.model.EpisodeRef
+import zechs.zplex.sync.data.model.ExternalLink
 import zechs.zplex.sync.data.model.Genre
 import zechs.zplex.sync.data.model.Movie
 import zechs.zplex.sync.data.model.Season
+import zechs.zplex.sync.data.model.SeasonRef
 import zechs.zplex.sync.data.model.Show
 import zechs.zplex.sync.data.model.tmdb.MovieResponse
 import zechs.zplex.sync.data.model.tmdb.SeasonResponse
+import zechs.zplex.sync.data.model.tmdb.Studio
 import zechs.zplex.sync.data.model.tmdb.TvResponse
 import zechs.zplex.sync.data.remote.TmdbApi
 import zechs.zplex.sync.utils.DatabaseConnector
@@ -855,6 +861,263 @@ class TmdbRepository(
             resultSet.getInt("id"),
             resultSet.getString("name")
         )
+    }
+
+    override fun getAllMovieFileIds(): Map<Int, String> {
+        return queryList("SELECT id, file_id FROM movies ORDER BY id", "movie ids") {
+            it.getInt("id") to it.getString("file_id")
+        }.toMap()
+    }
+
+    override fun getAllShowModifiedTimes(): Map<Int, Long> {
+        return queryList("SELECT id, modified_time FROM shows ORDER BY id", "show ids") {
+            it.getInt("id") to it.getLong("modified_time")
+        }.toMap()
+    }
+
+    override fun getAllSeasonRefs(): List<SeasonRef> {
+        val query = "SELECT id, show_id, season_number FROM seasons WHERE show_id IS NOT NULL ORDER BY show_id, season_number"
+        return queryList(query, "seasons") {
+            SeasonRef(it.getInt("id"), it.getInt("show_id"), it.getInt("season_number"))
+        }
+    }
+
+    override fun getAllEpisodeRefs(): List<EpisodeRef> {
+        val query = """
+            SELECT id, season_id, file_id FROM episodes
+            WHERE season_id IS NOT NULL AND file_id IS NOT NULL
+            ORDER BY season_id, episode_number
+        """.trimIndent()
+        return queryList(query, "episodes") {
+            EpisodeRef(it.getInt("id"), it.getInt("season_id"), it.getString("file_id"))
+        }
+    }
+
+    override fun refreshMovie(movie: Movie): Boolean {
+        return inTransaction { connection ->
+            upsertStudios(connection, movie.studios)
+
+            val updateMovieSQL = """
+            UPDATE movies
+            SET title = ?, collection_id = ?, imdb_id = ?, imdb_rating = ?, imdb_votes = ?, release_date = ?,
+                release_year = ?, parental_rating = ?, runtime = ?, poster_path = ?, backdrop_path = ?,
+                logo_image = ?, trailer_link = ?, tagline = ?, plot = ?, director = ?, genres = ?, studios = ?
+            WHERE id = ?
+            """.trimIndent()
+            connection.prepareStatement(updateMovieSQL).use { statement ->
+                statement.setString(1, movie.title)
+                statement.setObject(2, movie.collectionId)
+                statement.setString(3, movie.imdbId)
+                statement.setObject(4, movie.imdbRating)
+                statement.setInt(5, movie.imdbVotes)
+                statement.setObject(6, movie.releaseDate)
+                statement.setInt(7, movie.releaseYear)
+                statement.setObject(8, movie.parentalRating)
+                statement.setObject(9, movie.runtime)
+                statement.setObject(10, movie.posterPath)
+                statement.setObject(11, movie.backdropPath)
+                statement.setObject(12, movie.logoImage)
+                statement.setObject(13, movie.trailerLink)
+                statement.setObject(14, movie.tagLine)
+                statement.setObject(15, movie.plot)
+                statement.setObject(16, movie.director)
+                statement.setArray(17, createIntegerArray(movie.genres.map { genre -> genre.id }))
+                statement.setArray(18, createIntegerArray(movie.studios.map { studio -> studio.id }))
+                statement.setInt(19, movie.id)
+                statement.executeUpdate()
+            }
+
+            replaceCasts(connection, "movie_casts", movie.id, movie.cast)
+            replaceCrews(connection, "movie_crews", movie.id, movie.crew)
+            replaceExternalLinks(connection, "movie_external_links", movie.id, movie.externalLinks)
+        }
+    }
+
+    override fun refreshShow(show: Show?, seasons: List<Season>, episodes: List<Episode>): Boolean {
+        return inTransaction { connection ->
+            if (show != null) {
+                upsertStudios(connection, show.studios)
+
+                val updateShowSQL = """
+                UPDATE shows
+                SET title = ?, imdb_id = ?, imdb_rating = ?, imdb_votes = ?, release_date = ?, release_year = ?,
+                    release_year_to = ?, parental_rating = ?, poster_path = ?, backdrop_path = ?, logo_image = ?,
+                    trailer_link = ?, plot = ?, director = ?, genres = ?, studios = ?
+                WHERE id = ?
+                """.trimIndent()
+                connection.prepareStatement(updateShowSQL).use { statement ->
+                    statement.setString(1, show.title)
+                    statement.setString(2, show.imdbId)
+                    statement.setObject(3, show.imdbRating)
+                    statement.setInt(4, show.imdbVotes)
+                    statement.setObject(5, show.releaseDate)
+                    statement.setInt(6, show.releasedYear)
+                    statement.setObject(7, show.releaseYearTo)
+                    statement.setObject(8, show.parentalRating)
+                    statement.setObject(9, show.posterPath)
+                    statement.setObject(10, show.backdropPath)
+                    statement.setObject(11, show.logoImage)
+                    statement.setObject(12, show.trailerLink)
+                    statement.setObject(13, show.plot)
+                    statement.setObject(14, show.director)
+                    statement.setArray(15, createIntegerArray(show.genres.map { genre -> genre.id }))
+                    statement.setArray(16, createIntegerArray(show.studios.map { studio -> studio.id }))
+                    statement.setInt(17, show.id)
+                    statement.executeUpdate()
+                }
+
+                replaceCasts(connection, "show_casts", show.id, show.cast)
+                replaceCrews(connection, "show_crews", show.id, show.crew)
+                replaceExternalLinks(connection, "show_external_links", show.id, show.externalLinks)
+            }
+
+            // seasons.name is NOT NULL, so keep the stored name when TMDB has none
+            val updateSeasonSQL = """
+            UPDATE seasons
+            SET name = COALESCE(?, name), release_date = ?, release_year = ?, poster_path = ?
+            WHERE id = ?
+            """.trimIndent()
+            connection.prepareStatement(updateSeasonSQL).use { statement ->
+                seasons.forEach { season ->
+                    statement.setString(1, season.name)
+                    statement.setObject(2, season.releaseDate)
+                    statement.setInt(3, season.releaseYear)
+                    statement.setString(4, season.posterPath)
+                    statement.setInt(5, season.id)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
+
+            val updateEpisodeSQL = """
+            UPDATE episodes
+            SET title = ?, overview = ?, runtime = ?, airdate = ?, still_path = ?
+            WHERE id = ?
+            """.trimIndent()
+            connection.prepareStatement(updateEpisodeSQL).use { statement ->
+                episodes.forEach { episode ->
+                    statement.setString(1, episode.title)
+                    statement.setObject(2, episode.overview)
+                    statement.setObject(3, episode.runtime)
+                    statement.setObject(4, episode.airdate)
+                    statement.setString(5, episode.stillPath)
+                    statement.setInt(6, episode.id)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
+        }
+    }
+
+    private fun <T> queryList(query: String, label: String, mapper: (ResultSet) -> T): List<T> {
+        val rows = mutableListOf<T>()
+        try {
+            getConnection().createStatement().use { statement ->
+                statement.executeQuery(query).use { resultSet ->
+                    while (resultSet.next()) {
+                        rows.add(mapper(resultSet))
+                    }
+                }
+            }
+        } catch (e: SQLException) {
+            println("Error occurred while retrieving $label: ${e.message}")
+        }
+        return rows
+    }
+
+    /**
+     * Runs [block] in a single transaction. Any exception rolls back everything; it must not escape
+     * with the transaction open, because restoring autoCommit would commit the partial writes.
+     */
+    private fun inTransaction(block: (Connection) -> Unit): Boolean {
+        val connection = getConnection()
+        return try {
+            connection.autoCommit = false
+            block(connection)
+            connection.commit()
+            true
+        } catch (e: Exception) {
+            try {
+                connection.rollback()
+            } catch (ex: SQLException) {
+                ex.printStackTrace()
+            }
+            println("[ERROR] Transaction rolled back: ${e.message}")
+            false
+        } finally {
+            connection.autoCommit = true
+        }
+    }
+
+    private fun upsertStudios(connection: Connection, studios: List<Studio>) {
+        val upsertStudioSQL = """
+        INSERT INTO studios (id, logo_path, name, origin_country)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE
+        SET logo_path = EXCLUDED.logo_path, name = EXCLUDED.name, origin_country = EXCLUDED.origin_country
+        """.trimIndent()
+        connection.prepareStatement(upsertStudioSQL).use { statement ->
+            studios.forEach { studio ->
+                statement.setInt(1, studio.id)
+                statement.setObject(2, studio.logo)
+                statement.setString(3, studio.name)
+                statement.setString(4, studio.country)
+                statement.addBatch()
+            }
+            statement.executeBatch()
+        }
+    }
+
+    private fun deleteById(connection: Connection, table: String, id: Int) {
+        connection.prepareStatement("DELETE FROM $table WHERE id = ?").use { statement ->
+            statement.setInt(1, id)
+            statement.executeUpdate()
+        }
+    }
+
+    private fun replaceCasts(connection: Connection, table: String, id: Int, casts: List<Cast>) {
+        deleteById(connection, table, id)
+        connection.prepareStatement("INSERT INTO $table (id, image, name, role, gender) VALUES (?, ?, ?, ?, ?)")
+            .use { statement ->
+                casts.forEach { cast ->
+                    statement.setInt(1, cast.id)
+                    statement.setObject(2, cast.image)
+                    statement.setString(3, cast.name)
+                    statement.setObject(4, cast.role)
+                    statement.setString(5, cast.gender.name)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
+    }
+
+    private fun replaceCrews(connection: Connection, table: String, id: Int, crews: List<Crew>) {
+        deleteById(connection, table, id)
+        connection.prepareStatement("INSERT INTO $table (id, image, name, job) VALUES (?, ?, ?, ?)")
+            .use { statement ->
+                crews.forEach { crew ->
+                    statement.setInt(1, crew.id)
+                    statement.setObject(2, crew.image)
+                    statement.setString(3, crew.name)
+                    statement.setObject(4, crew.job)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
+    }
+
+    private fun replaceExternalLinks(connection: Connection, table: String, id: Int, links: List<ExternalLink>) {
+        deleteById(connection, table, id)
+        connection.prepareStatement("INSERT INTO $table (id, name, url) VALUES (?, ?, ?)")
+            .use { statement ->
+                links.forEach { link ->
+                    statement.setInt(1, link.id)
+                    statement.setString(2, link.name)
+                    statement.setString(3, link.url)
+                    statement.addBatch()
+                }
+                statement.executeBatch()
+            }
     }
 
     fun fetchShow(id: Int): TvResponse {

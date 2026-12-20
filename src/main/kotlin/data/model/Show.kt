@@ -51,3 +51,15 @@ data class Episode(
     val seasonId: Int,
     val fileId: String,
 )
+
+data class SeasonRef(
+    val id: Int,
+    val showId: Int,
+    val seasonNumber: Int,
+)
+
+data class EpisodeRef(
+    val id: Int,
+    val seasonId: Int,
+    val fileId: String,
+)

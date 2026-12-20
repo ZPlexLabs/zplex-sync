@@ -11,6 +11,6 @@ fun main(args: Array<String>) {
     if (profile != null) {
         System.setProperty("app.env", profile)
     }
-    IndexingService().invoke()
+    IndexingService(refreshMetadata = args.contains("--refresh-metadata")).invoke()
     exitProcess(0)
 }
