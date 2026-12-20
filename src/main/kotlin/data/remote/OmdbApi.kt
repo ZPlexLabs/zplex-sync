@@ -1,9 +1,8 @@
 package zechs.zplex.sync.data.remote
 
+import okhttp3.ResponseBody
 import retrofit2.http.GET
 import retrofit2.http.Query
-import zechs.zplex.sync.data.model.omdb.OmdbMovieResponse
-import zechs.zplex.sync.data.model.omdb.OmdbTvResponse
 
 interface OmdbApi {
 
@@ -11,26 +10,26 @@ interface OmdbApi {
     fun fetchMovieById(
         @Query("i") tmdbId: String,
         @Query("plot") plot: String = "full",
-    ): OmdbMovieResponse
+    ): ResponseBody
 
     @GET("/")
     fun fetchTvById(
         @Query("i") tmdbId: String,
         @Query("plot") plot: String = "full",
-    ): OmdbTvResponse
+    ): ResponseBody
 
     @GET("/")
     fun fetchMovieByName(
         @Query("t") name: String,
         @Query("y") year: Int?,
         @Query("plot") plot: String = "full",
-    ): OmdbMovieResponse
+    ): ResponseBody
 
     @GET("/")
     fun fetchTvByName(
         @Query("t") name: String,
         @Query("y") year: Int?,
         @Query("plot") plot: String = "full",
-    ): OmdbTvResponse
+    ): ResponseBody
 
 }

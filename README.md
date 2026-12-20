@@ -61,6 +61,11 @@ then rebuilds `movie_details_mv` / `show_details_mv` and the filter caches:
 Each title is refreshed in its own transaction; a failing title is logged and skipped. When OMDB
 has no data for a show, its seasons and episodes (TMDB-only) are still refreshed.
 
+Metadata requests make up to three attempts for transient network failures, HTTP 429,
+and HTTP 5xx. Retries wait at least 1–2 seconds and honor `Retry-After`; if the
+provider asks for more than 30 seconds, the request fails rather than retrying early.
+Permanent errors (including a missing title or exhausted OMDB request quota) aren't retried.
+
 After each completed indexing run (including metadata refresh runs), the Redis/Valkey string key
 `zplex:sync:last_completed_at_ms` contains the completion time as a Unix timestamp in milliseconds.
 Clients can read it with `GET` and compare it to their previously observed value. The key has no
