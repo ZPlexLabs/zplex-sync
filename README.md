@@ -65,7 +65,8 @@ For coordinated releases, run **Migrate shared database** manually from GitHub A
 and select the matching API ref before deploying. It uses the same database secrets and
 concurrency group as the index jobs but does not run indexing. It initializes an empty
 catalog; on an existing catalog it records the baseline without rebuilding views or tables.
-Applied versions are recorded in `zplex_schema_migrations`.
+Applied versions are recorded in `zplex_schema_migrations`. The API session release
+requires the matching API ref containing `002_auth_sessions.sql`.
 
 ## Metadata refresh (monthly)
 

@@ -43,4 +43,12 @@ SELECT NOT EXISTS (SELECT FROM zplex_schema_migrations WHERE version = 'api:001'
     COMMIT;
 \endif
 
+SELECT NOT EXISTS (SELECT FROM zplex_schema_migrations WHERE version = 'api:002') AS pending \gset
+\if :pending
+    BEGIN;
+    \i :api_sessions
+    INSERT INTO zplex_schema_migrations VALUES ('api:002');
+    COMMIT;
+\endif
+
 SELECT pg_advisory_unlock(209151998);
