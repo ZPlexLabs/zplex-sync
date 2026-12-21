@@ -61,6 +61,12 @@ before deploying the API. It updates the query functions without rebuilding cata
 Counts use the selected sort field when excluding nulls; results put nulls last and use
 the title ID as a stable tie-breaker.
 
+For coordinated releases, run **Migrate shared database** manually from GitHub Actions
+and select the matching API ref before deploying. It uses the same database secrets and
+concurrency group as the index jobs but does not run indexing. It initializes an empty
+catalog; on an existing catalog it records the baseline without rebuilding views or tables.
+Applied versions are recorded in `zplex_schema_migrations`.
+
 ## Metadata refresh (monthly)
 
 Normal runs only fetch metadata for **new** Drive files. `--refresh-metadata` additionally

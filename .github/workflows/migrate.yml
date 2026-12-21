@@ -1,0 +1,42 @@
+name: Migrate shared database
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_ref:
+        description: Matching zplex-api release commit or branch
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zplex-sync
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zplex-sync
+      - uses: actions/checkout@v7
+        with:
+          repository: ZPlexLabs/zplex-api
+          ref: ${{ inputs.api_ref }}
+          path: zplex-api
+      - name: Apply versioned schema changes
+        run: >
+          psql --no-psqlrc --no-password
+          -v api_baseline=zplex-api/api/src/main/resources/migrations/001_api_baseline.sql
+          -f zplex-sync/scripts/migrate.sql
+        env:
+          PGHOST: ${{ secrets.ZPLEX_DATABASE_HOST }}
+          PGPORT: ${{ secrets.ZPLEX_DATABASE_PORT }}
+          PGUSER: ${{ secrets.ZPLEX_DATABASE_USERNAME }}
+          PGPASSWORD: ${{ secrets.ZPLEX_DATABASE_PASSWORD }}
+          PGDATABASE: zplex
+          PGSSLMODE: require
