@@ -1,4 +1,4 @@
-name: zplex-sync (shared build and run)
+name: Build and execute catalog sync
 
 # Reusable workflow called by build_run.yml (indexing) and refresh_metadata.yml (monthly refresh).
 # It has no trigger of its own; enable/disable the callers instead.
@@ -15,6 +15,7 @@ env:
 
 jobs:
   build:
+    name: Build sync JAR
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -32,7 +33,7 @@ jobs:
       - name: Set execute permission on Gradle wrapper
         run: chmod +x gradlew
 
-      - name: Clean and build project with Gradle
+      - name: Assemble executable JAR
         run: ./gradlew clean shadowJar
 
       - name: Upload built JAR
@@ -42,6 +43,7 @@ jobs:
           path: build/libs/zplex-sync.jar
 
   run:
+    name: Run catalog sync
     runs-on: ubuntu-latest
     needs: build
     steps:
@@ -57,8 +59,8 @@ jobs:
           name: zplex-sync
           path: zplex-sync
 
-      - name: Run ZPlexSync
-        run: java -jar zplex-sync/zplex-sync.jar $SYNC_ARGS
+      - name: Run sync with public-safe logs
+        run: java -jar zplex-sync/zplex-sync.jar --public-logs $SYNC_ARGS
         env:
           SYNC_ARGS: ${{ inputs.args }}
 

@@ -1,7 +1,7 @@
-name: build and run
+name: Sync media catalog
 
 # Indexing run (new/removed Drive files). Disable it from the Actions tab independently of
-# "refresh metadata".
+# "Refresh catalog metadata".
 on:
 #  schedule:
 #    - cron: '0 0 * * *'  # Runs every day at midnight (beginning of the day)
@@ -10,12 +10,13 @@ on:
 permissions:
   contents: read
 
-# Shared with "refresh metadata" so the two never write to the database at the same time
+# Shared with "Refresh catalog metadata" so the two never write to the database at the same time
 concurrency:
   group: zplex-sync
   cancel-in-progress: false
 
 jobs:
   sync:
+    name: Index Drive changes
     uses: ./.github/workflows/sync.yml
     secrets: inherit

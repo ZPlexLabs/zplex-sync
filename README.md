@@ -93,8 +93,8 @@ indicates publication, not that every title succeeded.
 
 | Workflow | File | Triggers | Runs |
 | --- | --- | --- | --- |
-| `build and run` | `.github/workflows/build_run.yml` | manual (daily cron kept commented out) | indexing only |
-| `refresh metadata` | `.github/workflows/refresh_metadata.yml` | monthly cron `0 3 1 * *` (1st, 03:00 UTC) + manual | indexing, then `--refresh-metadata` |
+| `Sync media catalog` | `.github/workflows/build_run.yml` | manual (daily cron kept commented out) | indexing only |
+| `Refresh catalog metadata` | `.github/workflows/refresh_metadata.yml` | monthly cron `0 3 1 * *` (1st, 03:00 UTC) + manual | indexing, then `--refresh-metadata` |
 
 Both call the reusable `.github/workflows/sync.yml` (build the jar, then run it with the
 repository secrets), so build steps and secrets live in one place. Each can be turned off on its
@@ -105,6 +105,15 @@ the database at the same time.
 
 GitHub only runs schedules from the default branch, and disables them in public repositories
 after 60 days without repository activity.
+
+Signed-in GitHub users with read access to this public repository can
+[view and download workflow logs](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs).
+Both workflows use `--public-logs`: the sync prints phase names, aggregate file and title
+counts, and the final outcome, not titles, file names or IDs, connection details, raw exceptions,
+or library output. Skips produce a workflow warning without changing the exit status. Fatal
+failures report the phase and exception type. For per-title diagnostics or a detailed dry-run
+plan, run locally without `--public-logs` and keep that output private. This setting does not
+change logs from previous runs.
 
 ## Configuration
 

@@ -1,8 +1,8 @@
-name: refresh metadata
+name: Refresh catalog metadata
 
 # Monthly full metadata refresh (posters, thumbnails, ratings, ...). Runs a normal indexing pass
 # first, then re-fetches every indexed title. Disable it from the Actions tab independently of
-# "build and run".
+# "Sync media catalog".
 on:
   schedule:
     - cron: '0 3 1 * *'  # 1st of every month at 03:00 UTC
@@ -11,13 +11,14 @@ on:
 permissions:
   contents: read
 
-# Shared with "build and run" so the two never write to the database at the same time
+# Shared with "Sync media catalog" so the two never write to the database at the same time
 concurrency:
   group: zplex-sync
   cancel-in-progress: false
 
 jobs:
   sync:
+    name: Index Drive changes and refresh metadata
     uses: ./.github/workflows/sync.yml
     with:
       args: --refresh-metadata
