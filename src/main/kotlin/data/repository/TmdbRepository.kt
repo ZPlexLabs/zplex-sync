@@ -304,10 +304,10 @@ class TmdbRepository(
         return getConnection().createArrayOf("INTEGER", list.toTypedArray())
     }
 
-    override fun updateModifiedTime(files: List<File>) {
+    override fun updateFileDetails(files: List<File>) {
         val query = """
             UPDATE files
-            SET modified_time = ?
+            SET modified_time = ?, size = COALESCE(?, size)
             WHERE id = ?
         """.trimIndent()
         val connection = getConnection()
@@ -316,7 +316,12 @@ class TmdbRepository(
             connection.autoCommit = false
             for (file in files) {
                 updateStatement.setLong(1, file.modifiedTime.value)
-                updateStatement.setString(2, file.id)
+                if (file.getSize() == null) {
+                    updateStatement.setNull(2, java.sql.Types.BIGINT)
+                } else {
+                    updateStatement.setLong(2, file.getSize())
+                }
+                updateStatement.setString(3, file.id)
                 updateStatement.addBatch()
             }
             updateStatement.executeBatch()
@@ -324,7 +329,7 @@ class TmdbRepository(
             println("Updated ${files.size} files")
         } catch (e: SQLException) {
             rollback(connection, e)
-            throw SQLException("Unable to update file timestamps", e)
+            throw SQLException("Unable to update file timestamps and sizes", e)
         } finally {
             try {
                 updateStatement?.close()

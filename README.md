@@ -35,6 +35,8 @@ for insertion, timestamp updates and deletion; it does not verify metadata or re
 caches. A normal run stops if a library would lose every existing file, at least 100
 files, or at least 10 files and 25% of the library. Inspect a dry run first, then use
 `--allow-large-deletions` only if those deletions are intentional.
+Existing file sizes are reconciled from Drive listings even when timestamps have not
+changed. If Drive omits a size, the known value is retained and the omission is logged.
 
 Entry point: `zechs.zplex.sync.MainKt` → `IndexingService()` runs genres, movies, shows,
 (metadata refresh when `--refresh-metadata` is passed), then filter caches, and exits.

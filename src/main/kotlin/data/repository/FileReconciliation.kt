@@ -8,7 +8,8 @@ internal data class FileReconciliation<T>(
     val newFiles: List<T>,
     val modifiedFiles: List<File>,
     val missingFiles: List<DriveFile>,
-    val existingCount: Int
+    val existingCount: Int,
+    val missingSizeCount: Int
 ) {
     val requiresConfirmation: Boolean
         get() = missingFiles.isNotEmpty() &&
@@ -17,6 +18,9 @@ internal data class FileReconciliation<T>(
 
     fun printSummary(library: String, showFiles: Boolean, asFile: (T) -> File) {
         SyncLog.status("$library file plan: ${newFiles.size} to insert, ${modifiedFiles.size} to update, ${missingFiles.size} to delete")
+        if (missingSizeCount > 0) {
+            SyncLog.status("$library: Drive omitted size for $missingSizeCount indexed files; keeping stored sizes")
+        }
         if (showFiles) {
             newFiles.forEach { println("  INSERT ${asFile(it).name} (${asFile(it).id})") }
             modifiedFiles.forEach { println("  UPDATE ${it.name} (${it.id})") }
@@ -30,9 +34,15 @@ internal data class FileReconciliation<T>(
             val remoteById = remoteFiles.associateBy { asFile(it).id }
             val newFiles = remoteById.filterKeys { it !in existing }.values.toList()
             val modifiedFiles = remoteById.values.map(asFile).filter { file ->
-                existing[file.id]?.let { it.modifiedTime != file.modifiedTime.value } == true
+                existing[file.id]?.let {
+                    it.modifiedTime != file.modifiedTime.value ||
+                        (file.getSize() != null && it.size != file.getSize())
+                } == true
             }
-            return FileReconciliation(newFiles, modifiedFiles, existing.values.filter { it.id !in remoteById }, existing.size)
+            val missingSizeCount = remoteById.values.count { asFile(it).id in existing && asFile(it).getSize() == null }
+            return FileReconciliation(
+                newFiles, modifiedFiles, existing.values.filter { it.id !in remoteById }, existing.size, missingSizeCount
+            )
         }
     }
 }

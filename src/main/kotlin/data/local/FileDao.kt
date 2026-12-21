@@ -10,6 +10,6 @@ interface FileDao {
     fun getAllEpisodesFiles(): List<DriveFile>
     fun getFileById(id: String): DriveFile?
     fun deleteFileById(id: String)
-    fun updateModifiedTime(files: List<File>)
+    fun updateFileDetails(files: List<File>)
 
 }

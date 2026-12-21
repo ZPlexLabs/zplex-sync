@@ -214,7 +214,7 @@ class IndexingService(
     }
 
     private fun applyFileChanges(plan: FileReconciliation<*>) {
-        tmdbRepository.updateModifiedTime(plan.modifiedFiles)
+        tmdbRepository.updateFileDetails(plan.modifiedFiles)
         tmdbRepository.deleteFiles(plan.missingFiles.map { it.id })
     }
 
