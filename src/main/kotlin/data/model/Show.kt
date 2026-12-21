@@ -12,6 +12,7 @@ data class Show(
     // if Integer.MAX_VALUE, then mark it as "Present", if null, then not going to be continued
     // else actual ending year
     val releaseYearTo: Int?,
+    val catalogStatus: String?,
     val parentalRating: String?,
     val posterPath: String?,
     val backdropPath: String?,

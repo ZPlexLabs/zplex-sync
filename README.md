@@ -70,6 +70,12 @@ Applied versions are recorded in `zplex_schema_migrations`. Use an API ref conta
 release. The ownership migration validates existing account and playlist references;
 reconcile orphaned records before retrying if validation fails.
 
+[`003_catalog_search_status_playstate.sql`](src/main/resources/migrations/003_catalog_search_status_playstate.sql)
+runs after the API watch-state migrations and before deploying the matching API
+or Sync changes. It adds shared count and search predicates for title matching,
+show status and account-scoped playstate without replacing the old functions.
+Existing shows start with unknown status until the next metadata refresh.
+
 ## Metadata refresh (monthly)
 
 Normal runs only fetch metadata for **new** Drive files. `--refresh-metadata` additionally
@@ -78,14 +84,16 @@ then rebuilds `movie_details_mv` / `show_details_mv` and the filter caches:
 
 - **Movies / shows:** title, plot, tagline, IMDb rating + votes (OMDB), release date/year(s),
   parental rating, runtime, poster, backdrop, logo, trailer, director, genres, studios
-  (studio name/logo/country are upserted), cast, crew and external links.
+  (studio name/logo/country are upserted), cast, crew and external links. Shows also
+  store TMDB status as `continuing` (returning or in production), `ended` (ended or
+  canceled), or unknown.
 - **Seasons:** name, release date/year, poster.
 - **Episodes:** title, overview, runtime, air date, still (thumbnail).
 - **Kept as-is:** ids, Drive file links (`file_id`), season/episode numbering and parent links,
   and the Drive `modified_time`.
 
 Each title is refreshed in its own transaction; a failing title is logged and skipped. When OMDB
-has no data for a show, its seasons and episodes (TMDB-only) are still refreshed.
+has no data for a show, its status, seasons and episodes (TMDB-only) are still refreshed.
 
 Metadata requests make up to three attempts for transient network failures, HTTP 429,
 and HTTP 5xx. Retries wait at least 1–2 seconds and honor `Retry-After`; if the

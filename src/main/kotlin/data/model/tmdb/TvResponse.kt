@@ -20,7 +20,14 @@ data class TvResponse(
     val images: Images,
     val production_companies: List<ProductionCompany>?,
     val videos: Videos,
+    val status: String? = null,
 ) {
+    fun catalogStatus(): String? = when (status?.trim()?.lowercase()) {
+        "returning series", "in production" -> "continuing"
+        "ended", "canceled", "cancelled" -> "ended"
+        else -> null
+    }
+
     fun getBestLogoImage(): String? {
         return images.logos?.maxByOrNull { it.vote_average ?: 0.0 }?.file_path
     }

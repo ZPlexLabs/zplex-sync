@@ -532,6 +532,7 @@ class IndexingService(
             releaseDate = omdbResponse.Released.nullIfNAOrElse { parseDateToEpoch(it) },
             releasedYear = omdbResponse.Year.substringBefore("–").toInt(),
             releaseYearTo = omdbResponse.getLatestYear(),
+            catalogStatus = tvResponse.catalogStatus(),
             parentalRating = omdbResponse.Rated?.nullIfNA(),
             posterPath = tvResponse.poster_path,
             backdropPath = tvResponse.backdrop_path,
@@ -658,8 +659,9 @@ class IndexingService(
             }
         }
 
-        if (show == null && seasons.isEmpty() && episodes.isEmpty()) return fail("no metadata could be refreshed")
-        if (!tmdbRepository.refreshShow(show, seasons, episodes)) return fail("database transaction rolled back")
+        if (!tmdbRepository.refreshShow(tmdbId, tvResponse.catalogStatus(), show, seasons, episodes)) {
+            return fail("database transaction rolled back")
+        }
         println("[REFRESH] Show: $showName ($tmdbId) - ${seasons.size} seasons, ${episodes.size} episodes")
     }
 

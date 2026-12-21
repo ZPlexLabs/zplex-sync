@@ -24,7 +24,7 @@ interface ShowDao {
      * Overwrites the stored metadata of an existing show (skipped when [show] is null),
      * its seasons and episodes in one transaction; returns true when committed.
      */
-    fun refreshShow(show: Show?, seasons: List<Season>, episodes: List<Episode>): Boolean
+    fun refreshShow(showId: Int, status: String?, show: Show?, seasons: List<Season>, episodes: List<Episode>): Boolean
 
     fun getCommonShowGenres(): List<Genre>
     fun getCommonShowStudios(): List<Pair<Int, String>>

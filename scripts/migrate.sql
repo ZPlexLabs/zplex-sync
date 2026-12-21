@@ -59,4 +59,12 @@ SELECT NOT EXISTS (SELECT FROM zplex_schema_migrations WHERE version = 'api:003'
     COMMIT;
 \endif
 
+SELECT NOT EXISTS (SELECT FROM zplex_schema_migrations WHERE version = 'catalog:003') AS pending \gset
+\if :pending
+    BEGIN;
+    \ir ../src/main/resources/migrations/003_catalog_search_status_playstate.sql
+    INSERT INTO zplex_schema_migrations VALUES ('catalog:003');
+    COMMIT;
+\endif
+
 SELECT pg_advisory_unlock(209151998);

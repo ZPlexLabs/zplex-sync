@@ -401,9 +401,9 @@ class TmdbRepository(
             INSERT INTO shows (
                 id, title, imdb_id, imdb_rating, imdb_votes, release_date, release_year, release_year_to,
                 parental_rating, poster_path, backdrop_path, logo_image, trailer_link, plot,
-                director, genres, studios, modified_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO NOTHING
+                director, genres, studios, modified_time, catalog_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET catalog_status = EXCLUDED.catalog_status
             """.trimIndent()
             insertShowStmt = connection.prepareStatement(insertShowSQL).apply {
                 setInt(1, show.id)
@@ -424,6 +424,7 @@ class TmdbRepository(
                 setObject(16, createIntegerArray(show.genres.map { genre -> genre.id }))
                 setArray(17, createIntegerArray(show.studios.map { studio -> studio.id }))
                 setLong(18, show.modifiedTime)
+                setString(19, show.catalogStatus)
             }
             insertShowStmt.executeUpdate()
 
@@ -928,8 +929,13 @@ class TmdbRepository(
         }
     }
 
-    override fun refreshShow(show: Show?, seasons: List<Season>, episodes: List<Episode>): Boolean {
+    override fun refreshShow(showId: Int, status: String?, show: Show?, seasons: List<Season>, episodes: List<Episode>): Boolean {
         return inTransaction { connection ->
+            connection.prepareStatement("UPDATE shows SET catalog_status = ? WHERE id = ?").use { statement ->
+                statement.setString(1, status)
+                statement.setInt(2, showId)
+                check(statement.executeUpdate() == 1) { "Show $showId no longer exists" }
+            }
             if (show != null) {
                 upsertStudios(connection, show.studios)
 
