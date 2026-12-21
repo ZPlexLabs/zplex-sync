@@ -57,9 +57,14 @@ internal class SyncSummary {
                 "${outcomes[it] ?: 0} ${it.name.lowercase()}"
             }}")
         }
-        val complete = counts.values.all { outcomes -> outcomes.keys.all { it == Outcome.SUCCEEDED } }
-        println("Sync result: ${if (complete) "SUCCESS" else "PARTIAL"}")
-        return complete
+        val hasIncompleteTitles = counts.values.any { Outcome.FAILED in it || Outcome.PARTIAL in it }
+        val result = when {
+            hasIncompleteTitles -> "PARTIAL"
+            counts.values.any { Outcome.SKIPPED in it } -> "SUCCESS_WITH_SKIPS"
+            else -> "SUCCESS"
+        }
+        println("Sync result: $result")
+        return !hasIncompleteTitles
     }
 }
 

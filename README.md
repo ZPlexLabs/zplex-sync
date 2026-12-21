@@ -83,9 +83,11 @@ individual titles were logged and skipped; a run that aborts before the cache up
 advance it, even if it already made partial database changes.
 
 The CLI prints per-phase counts for succeeded, skipped, failed and partially processed
-titles. `SUCCESS` exits with code 0; `PARTIAL` exits with code 2 after publishing caches
-and the completion timestamp, so GitHub Actions flags the run. A fatal error aborts
-with code 1. The timestamp indicates publication, not that every title succeeded.
+titles. `SUCCESS` and `SUCCESS_WITH_SKIPS` both exit with code 0; skipped titles are
+logged with their reasons but do not fail GitHub Actions on their own. If any title
+fails or is only partially processed, `PARTIAL` exits with code 2 after publishing
+caches and the completion timestamp. A fatal error aborts with code 1. The timestamp
+indicates publication, not that every title succeeded.
 
 ## GitHub Actions workflows
 
