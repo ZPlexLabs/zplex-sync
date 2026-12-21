@@ -27,7 +27,6 @@ dependencies {
     // Networking with OkHttp
     implementation(platform("com.squareup.okhttp3:okhttp-bom:$okhttpVersion"))
     implementation("com.squareup.okhttp3:okhttp")
-    implementation("com.squareup.okhttp3:logging-interceptor")
 
     // Networking dependencies
     implementation("com.squareup.retrofit2:retrofit:$retrofitVersion")

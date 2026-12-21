@@ -2,6 +2,7 @@ package zechs.zplex.sync.data.repository
 
 import com.google.api.services.drive.model.File
 import zechs.zplex.sync.data.model.DriveFile
+import zechs.zplex.sync.utils.SyncLog
 
 internal data class FileReconciliation<T>(
     val newFiles: List<T>,
@@ -15,7 +16,7 @@ internal data class FileReconciliation<T>(
                 (missingFiles.size >= 10 && missingFiles.size * 4L >= existingCount))
 
     fun printSummary(library: String, showFiles: Boolean, asFile: (T) -> File) {
-        println("$library: ${newFiles.size} to insert, ${modifiedFiles.size} to update, ${missingFiles.size} to delete")
+        SyncLog.status("$library file plan: ${newFiles.size} to insert, ${modifiedFiles.size} to update, ${missingFiles.size} to delete")
         if (showFiles) {
             newFiles.forEach { println("  INSERT ${asFile(it).name} (${asFile(it).id})") }
             modifiedFiles.forEach { println("  UPDATE ${it.name} (${it.id})") }

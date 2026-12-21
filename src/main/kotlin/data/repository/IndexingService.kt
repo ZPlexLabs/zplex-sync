@@ -5,7 +5,6 @@ import com.google.gson.GsonBuilder
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import zechs.zplex.sync.data.model.DriveFile
@@ -23,13 +22,13 @@ import zechs.zplex.sync.data.model.tmdb.TvSeason
 import zechs.zplex.sync.data.remote.OmdbApi
 import zechs.zplex.sync.data.remote.TmdbApi
 import zechs.zplex.sync.utils.AppConfig
-import zechs.zplex.sync.utils.Constants.Companion.IS_DEBUG
 import zechs.zplex.sync.utils.Constants.Companion.OMDB_API_URL
 import zechs.zplex.sync.utils.Constants.Companion.TMDB_API_URL
 import zechs.zplex.sync.utils.GoogleDrive
 import zechs.zplex.sync.data.repository.SyncSummary.Phase
 import zechs.zplex.sync.utils.OmdbApiKeyInterceptor
 import zechs.zplex.sync.utils.RedisConfig
+import zechs.zplex.sync.utils.SyncLog
 import zechs.zplex.sync.utils.SynchronousCallAdapterFactory
 import zechs.zplex.sync.utils.TmdbApiKeyInterceptor
 import zechs.zplex.sync.utils.ext.nullIfNA
@@ -61,17 +60,9 @@ class IndexingService(
             .build()
     }
 
-    private val httpLogging by lazy {
-        HttpLoggingInterceptor()
-            .setLevel(HttpLoggingInterceptor.Level.BODY)
-    }
-
     private val client by lazy {
         OkHttpClient.Builder()
             .also {
-                if (IS_DEBUG) {
-                    it.addInterceptor(httpLogging)
-                }
                 it.addInterceptor(TmdbApiKeyInterceptor(AppConfig.get("tmdb.api.key")))
                 it.addInterceptor(OmdbApiKeyInterceptor(AppConfig.get("omdb.api.key")))
             }.build()
@@ -113,7 +104,7 @@ class IndexingService(
 
     operator fun invoke(): Boolean {
         try {
-            println("Indexing service started.")
+            SyncLog.phase("Plan Drive file changes")
             if (dryRun) tmdbRepository.getConnection().isReadOnly = true
             val movies = planMovies()
             val shows = planShows()
@@ -122,31 +113,36 @@ class IndexingService(
                 .map { it.first }
             if (blockedLibraries.isNotEmpty()) {
                 val message = "Large deletion plan for ${blockedLibraries.joinToString()}; verify the Drive folders first."
-                if (!dryRun && !allowLargeDeletions) error("$message Use --allow-large-deletions to proceed.")
-                println("[WARN] $message")
+                if (dryRun || !allowLargeDeletions) SyncLog.warning(message)
+                if (!dryRun && !allowLargeDeletions) error("Inspect a dry run before using --allow-large-deletions.")
             }
             if (dryRun) {
-                println("Dry run complete. No database or cache writes were made.")
+                SyncLog.status("Dry run complete. No database or cache writes were made.")
                 return true
             }
 
+            SyncLog.phase("Synchronize genres")
             updateGenreList()
             println()
+            SyncLog.phase("Index movies")
             indexMovies(movies)
             println()
+            SyncLog.phase("Index shows")
             indexShows(shows)
             println()
             if (refreshMetadata) {
+                SyncLog.phase("Refresh movie metadata")
                 refreshMoviesMetadata()
                 println()
+                SyncLog.phase("Refresh show metadata")
                 refreshShowsMetadata()
                 println()
             }
+            SyncLog.phase("Publish filter caches and completion time")
             updateFiltersCache()
             val completedAt = System.currentTimeMillis()
             redis.set("zplex:sync:last_completed_at_ms", completedAt.toString())
-            println("[REDIS] Updated last completed sync time: $completedAt")
-            return summary.printResult()
+            SyncLog.status("[SYNC] Filter caches and completion time published.")
         } catch (e: Exception) {
             System.err.println("Sync result: FAILED")
             throw e
@@ -157,6 +153,7 @@ class IndexingService(
                 tmdbRepository.disconnect()
             }
         }
+        return summary.printResult()
     }
 
     private fun updateGenreList() {

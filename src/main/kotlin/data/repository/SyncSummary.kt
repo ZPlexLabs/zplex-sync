@@ -5,6 +5,7 @@ import java.io.IOException
 import java.sql.SQLException
 import java.sql.SQLNonTransientConnectionException
 import zechs.zplex.sync.utils.MetadataRequestException
+import zechs.zplex.sync.utils.SyncLog
 
 internal class SyncSummary {
     enum class Phase(val label: String) {
@@ -53,7 +54,7 @@ internal class SyncSummary {
 
     fun printResult(): Boolean {
         counts.forEach { (phase, outcomes) ->
-            println("${phase.label}: ${outcomes.values.sum()} total, ${Outcome.entries.joinToString(", ") {
+            SyncLog.status("${phase.label}: ${outcomes.values.sum()} total, ${Outcome.entries.joinToString(", ") {
                 "${outcomes[it] ?: 0} ${it.name.lowercase()}"
             }}")
         }
@@ -63,7 +64,9 @@ internal class SyncSummary {
             counts.values.any { Outcome.SKIPPED in it } -> "SUCCESS_WITH_SKIPS"
             else -> "SUCCESS"
         }
-        println("Sync result: $result")
+        val skipped = counts.values.sumOf { it[Outcome.SKIPPED] ?: 0 }
+        if (skipped > 0) SyncLog.warning("$skipped title(s) skipped.")
+        SyncLog.status("Sync result: $result")
         return !hasIncompleteTitles
     }
 }
