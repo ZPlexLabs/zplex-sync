@@ -55,6 +55,12 @@ For an existing database, apply
 before the next sync. This removes obsolete title-delete triggers; title-owned rows still
 cascade through foreign keys, and shared studio records are retained.
 
+For the matching API catalog update, apply
+[`002_catalog_count_and_sort.sql`](src/main/resources/migrations/002_catalog_count_and_sort.sql)
+before deploying the API. It updates the query functions without rebuilding catalog data.
+Counts use the selected sort field when excluding nulls; results put nulls last and use
+the title ID as a stable tie-breaker.
+
 ## Metadata refresh (monthly)
 
 Normal runs only fetch metadata for **new** Drive files. `--refresh-metadata` additionally
