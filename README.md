@@ -62,8 +62,10 @@ Counts use the selected sort field when excluding nulls; results put nulls last 
 the title ID as a stable tie-breaker.
 
 For coordinated releases, run **Migrate shared database** manually from GitHub Actions
-and select the matching API ref before deploying. It uses the same database secrets and
-concurrency group as the index jobs but does not run indexing. It initializes an empty
+and select the matching API ref before deploying. It uses the same database host, port and
+concurrency group as the index jobs but authenticates with `ZPLEX_DATABASE_ADMIN_USER` and
+`ZPLEX_DATABASE_ADMIN_PASSWORD`. It then uses `SET ROLE zplex_sync` so schema objects
+remain owned by the provisioned migration role. It does not run indexing. It initializes an empty
 catalog; on an existing catalog it records the baseline without rebuilding views or tables.
 
 Applied versions are recorded in `zplex_schema_migrations`. Use an API ref containing
@@ -99,10 +101,12 @@ schema; rerunnability is not automatic repair of arbitrary schema differences.
 #### Provision the Sync database login
 
 Connect to the `zplex` database on PostgreSQL 19 as its administrator. Set `DB_HOST`,
-`DB_PORT`, and `DB_ADMIN_USER`, then run this from the repository root:
+`DB_PORT`, `ZPLEX_DATABASE_ADMIN_USER`, and `ZPLEX_DATABASE_ADMIN_PASSWORD`, then run
+this from the repository root:
 
 ```sh
-PGSSLMODE=require psql -X -h "$DB_HOST" -p "$DB_PORT" -U "$DB_ADMIN_USER" -d zplex \
+PGPASSWORD="$ZPLEX_DATABASE_ADMIN_PASSWORD" PGSSLMODE=require \
+  psql -X -h "$DB_HOST" -p "$DB_PORT" -U "$ZPLEX_DATABASE_ADMIN_USER" -d zplex \
   -f scripts/provision-db-role.sql
 ```
 
@@ -112,9 +116,11 @@ on `public`. If ZPlex objects already exist, it transfers only those known objec
 functions. The administrator must have authority over existing objects and be able to
 `SET ROLE zplex_sync` to transfer ownership. If the administrator cannot create roles
 through SQL, provision the login first. For a new SQL-created login, set its password
-interactively using `\password zplex_sync` as the role administrator. Set the Sync GitHub
-secrets `ZPLEX_DATABASE_USERNAME` and `ZPLEX_DATABASE_PASSWORD` before retrying the workflow.
-Keep this migration credential out of the API runtime.
+interactively using `\password zplex_sync` as the role administrator. Set the GitHub secrets
+`ZPLEX_DATABASE_ADMIN_USER` and `ZPLEX_DATABASE_ADMIN_PASSWORD` for migrations; the
+administrator must be able to `SET ROLE zplex_sync`. Normal indexing continues to use
+`ZPLEX_DATABASE_USERNAME` and `ZPLEX_DATABASE_PASSWORD`. Keep admin credentials out of
+the indexing jobs and API runtime.
 
 If the API uses a separate login, supply its **existing** role name with `-v api_role=<role>`
 when running the provisioning script, especially before transferring an existing installation.

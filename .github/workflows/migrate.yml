@@ -34,11 +34,12 @@ jobs:
           -v api_baseline=zplex-api/api/src/main/resources/migrations/001_api_baseline.sql
           -v api_sessions=zplex-api/api/src/main/resources/migrations/002_auth_sessions.sql
           -v api_watch_state=zplex-api/api/src/main/resources/migrations/003_watch_state_ownership.sql
+          --command='SET ROLE zplex_sync'
           -f zplex-sync/scripts/migrate.sql
         env:
           PGHOST: ${{ secrets.ZPLEX_DATABASE_HOST }}
           PGPORT: ${{ secrets.ZPLEX_DATABASE_PORT }}
-          PGUSER: ${{ secrets.ZPLEX_DATABASE_USERNAME }}
-          PGPASSWORD: ${{ secrets.ZPLEX_DATABASE_PASSWORD }}
+          PGUSER: ${{ secrets.ZPLEX_DATABASE_ADMIN_USER }}
+          PGPASSWORD: ${{ secrets.ZPLEX_DATABASE_ADMIN_PASSWORD }}
           PGDATABASE: zplex
           PGSSLMODE: require
