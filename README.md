@@ -117,22 +117,29 @@ login does not need cluster-wide superuser powers: it needs ownership of the
 project's objects. Owning the database alone does **not** make it the owner of
 pre-existing tables or functions.
 
-**Initial setup:** use the database service's bootstrap administrator to create
-missing logins, then set passwords interactively with psql's `\password <role>`
-(or the service's secure password interface). Do not put passwords in SQL files:
+**Initial setup:** run [`scripts/create-db-users.sql`](scripts/create-db-users.sql)
+through psql as the database service's bootstrap administrator, connected to `zplex`.
+It creates missing `zplex_admin`, `zplex_sync`, and `zplex_api` logins, grants database
+`CONNECT` and schema `USAGE`, and grants schema `CREATE` only to `zplex_admin`:
 
-```sql
-CREATE ROLE zplex_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE zplex_sync LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE zplex_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-
-GRANT CONNECT ON DATABASE zplex TO zplex_admin, zplex_sync, zplex_api;
-GRANT USAGE ON SCHEMA public TO zplex_admin, zplex_sync, zplex_api;
-GRANT CREATE ON SCHEMA public TO zplex_admin;
+```sh
+psql -X --set=ON_ERROR_STOP=1 -h "$DB_HOST" -p "$DB_PORT" \
+  -U "$DB_BOOTSTRAP_USER" -d zplex -f scripts/create-db-users.sql
 ```
 
-Run this in `zplex`, only creating roles that do not already exist. Substitute your
-existing API role for `zplex_api` if applicable. These grants do not remove old
+Set `DB_HOST`, `DB_PORT`, and `DB_BOOTSTRAP_USER` first; use `PGSSLMODE=require`
+for remote connections. Let psql prompt for the bootstrap password or use a
+protected password file. The bootstrap user needs role-creation and grant authority;
+`zplex_admin` deliberately does not have `CREATEROLE`.
+
+The script is transactional and rerunnable. It does not set/reset passwords,
+alter existing role attributes, transfer ownership, or grant table access.
+Afterwards, use interactive psql's `\password zplex_admin`, `\password zplex_sync`,
+and `\password zplex_api` (or the service's secure password interface). New logins
+have no password until you set one. Do not put passwords in SQL files.
+
+The script uses the recommended `zplex_api` name; if keeping an existing API
+login, grant it the same database/schema access instead. These grants do not remove old
 privileges: check role memberships, inherited `PUBLIC` privileges, and ownership
 on an existing installation. Runtime roles must not have effective schema `CREATE`.
 Do not grant either runtime role membership in the migration role.
