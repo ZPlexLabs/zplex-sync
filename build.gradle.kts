@@ -15,7 +15,7 @@ repositories {
 
 dependencies {
     val kotlinCoroutines = "1.11.0"
-    val postgresSqlDriver = "42.7.13"
+    val postgresSqlDriver = "42.7.15"
     val okhttpVersion = "5.4.0"
     val retrofitVersion = "3.0.0"
     val moshiVersion = "1.15.2"
