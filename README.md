@@ -65,6 +65,7 @@ For coordinated releases, run **Migrate shared database** manually from GitHub A
 and select the matching API ref before deploying. It uses the same database secrets and
 concurrency group as the index jobs but does not run indexing. It initializes an empty
 catalog; on an existing catalog it records the baseline without rebuilding views or tables.
+
 Applied versions are recorded in `zplex_schema_migrations`. Use an API ref containing
 `002_auth_sessions.sql` and `003_watch_state_ownership.sql` for the session and watch-state
 release. The ownership migration validates existing account and playlist references;
@@ -75,6 +76,31 @@ runs after the API watch-state migrations and before deploying the matching API
 or Sync changes. It adds shared count and search predicates for title matching,
 show status and account-scoped playstate without replacing the old functions.
 Existing shows start with unknown status until the next metadata refresh.
+
+#### Provision the Sync database login
+
+Connect to the `zplex` database on PostgreSQL 19 as its administrator. Set `DB_HOST`,
+`DB_PORT`, and `DB_ADMIN_USER`, then run this from the repository root:
+
+```sh
+PGSSLMODE=require psql -X -h "$DB_HOST" -p "$DB_PORT" -U "$DB_ADMIN_USER" -d zplex \
+  -f scripts/provision-db-role.sql
+```
+
+The script creates `zplex_sync` if absent and grants `CONNECT`, plus `USAGE` and `CREATE`
+on `public`. If ZPlex objects already exist, it transfers only those known objects to
+`zplex_sync`: table grants alone cannot authorize `ALTER TABLE` or replacement of existing
+functions. The administrator must have authority over existing objects and be able to
+`SET ROLE zplex_sync` to transfer ownership. If the administrator cannot create roles
+through SQL, provision the login first. For a new SQL-created login, set its password
+interactively using `\password zplex_sync` as the role administrator. Set the Sync GitHub
+secrets `ZPLEX_DATABASE_USERNAME` and `ZPLEX_DATABASE_PASSWORD` before retrying the workflow.
+Keep this migration credential out of the API runtime.
+
+If the API uses a separate login, supply its **existing** role name with `-v api_role=<role>`
+when running the provisioning script, especially before transferring an existing installation.
+Run it again with that same option **after** migration to grant runtime access to new objects.
+The script does not create the API role or grant it schema creation or ownership.
 
 ## Metadata refresh (monthly)
 
