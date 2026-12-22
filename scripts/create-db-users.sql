@@ -36,7 +36,7 @@ BEGIN
             THEN
                 RAISE EXCEPTION '% has elevated attributes or role memberships; review them before setup', role_name;
             END IF;
-            IF has_schema_privilege(role_name, 'public', 'CREATE')
+            IF (role_name = 'zplex_sync' AND has_schema_privilege(role_name, 'public', 'CREATE'))
                 OR has_database_privilege(role_name, current_database(), 'CREATE')
             THEN
                 RAISE EXCEPTION '% has effective schema/database CREATE; have the bootstrap administrator remove excess access first', role_name;
@@ -53,4 +53,4 @@ COMMIT;
 
 \echo 'Login setup complete; existing passwords and role attributes were preserved.'
 \echo 'Set passwords securely with interactive psql \password for each login, including the selected API role.'
-\echo 'Next: reconcile existing object ownership, run migrations as zplex_admin, then apply the documented runtime grants.'
+\echo 'Next: reconcile catalog ownership, run first-time setup or catalog migrations as zplex_admin, then apply catalog grants.'

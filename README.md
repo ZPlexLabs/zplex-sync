@@ -61,46 +61,83 @@ before deploying the API. It updates the query functions without rebuilding cata
 Counts use the selected sort field when excluding nulls; results put nulls last and use
 the title ID as a stable tie-breaker.
 
-For coordinated releases, run **Migrate shared database** manually from GitHub Actions
-and select the matching API ref before deploying. It uses the same database host, port and
-concurrency group as the index jobs but authenticates with `ZPLEX_DATABASE_ADMIN_USER` and
-`ZPLEX_DATABASE_ADMIN_PASSWORD`. Migrations run directly as that administrator, without
-switching to the limited `zplex_sync` runtime role. The administrator must have authority
-to alter existing ZPlex objects; new objects are owned by the administrator. The workflow
-also applies the compartmentalized runtime grants after migrations. It does not run indexing. It initializes an empty
-catalog; on an existing catalog it records the baseline without rebuilding views or tables.
+### Database lifecycle and GitHub Actions
 
-Applied versions are recorded in `zplex_schema_migrations`. Use an API ref containing
-`002_auth_sessions.sql` and `003_watch_state_ownership.sql` for the session and watch-state
-release. The ownership migration validates existing account and playlist references;
-reconcile orphaned records before retrying if validation fails.
+A person creates the PostgreSQL 19 database `zplex`, database logins, and GitHub
+secrets first. No pipeline creates a database, creates users, or sets passwords.
+Setup and upgrades use `ZPLEX_DATABASE_ADMIN_USER=zplex_admin` and
+`ZPLEX_DATABASE_ADMIN_PASSWORD`; indexing/refresh use the separate Sync credentials.
+
+| Actions label | When to run | What it does |
+|---|---|---|
+| **Database - 1. Set up catalog (first run only)** | Once, after manual database/user/secret setup | Creates catalog tables, views, functions, versions `catalog:000`-`002`, and catalog grants in one transaction. |
+| **Database - 2. Migrate catalog (existing database)** | After API prerequisites exist, and for later catalog releases | Applies pending catalog migrations and refreshes catalog grants. Never runs first-install setup. |
+| **Catalog - Sync Drive changes** | Normal indexing | Reconciles Drive files with catalog data. |
+| **Catalog - Refresh metadata (monthly)** | Scheduled or manual metadata refresh | Indexes changes and refreshes existing title metadata. |
+
+Both database workflows accept the existing API login as the **API role** input
+(default `zplex_api`). They only check out this repository. All four workflows
+share a concurrency group; database SQL also uses the same PostgreSQL advisory lock
+so direct psql executions cannot race setup against migrations.
+
+Setup reports **created**, **skipped**, or a clear failure in logs and the Actions
+summary. A complete existing catalog is skipped without changing schema, data,
+permissions, or the ledger, even if its tables are empty. A partial catalog is
+rejected for manual review, not overwritten. SQL errors roll back the entire
+first-time setup. Existing untracked catalogs can be adopted by the migration
+workflow after its baseline checks; it does not rebuild their objects.
+
+**API boundary:** these workflows never create, alter, grant on, or transfer
+ownership of API tables or their identity sequences. API schema preparation and
+Hibernate configuration remain with `zplex-api`; no API files are changed by
+these pipelines. The checked-in API currently uses `ddl-auto=validate`, which
+does not create tables. If a deployment relies on Hibernate creation, that is
+configured and authorized separately on the API side, not by Sync setup.
+
+First-time setup intentionally stops before `catalog:003`, whose query functions
+read the API schema. Prepare that schema through the API's own process, then run
+**Database - 2. Migrate catalog**. Missing API prerequisites cause a visible error;
+Sync will not manufacture the missing tables. The migration ledger records only
+catalog versions; existing historical `api:*` rows are left untouched.
+
+No extra readiness gates are added to indexing or refresh jobs. They naturally
+fail if database setup, required migrations, or credentials are incomplete.
 
 [`003_catalog_search_status_playstate.sql`](src/main/resources/migrations/003_catalog_search_status_playstate.sql)
-runs after the API watch-state migrations and before deploying the matching API
-or Sync changes. It adds shared count and search predicates for title matching,
+runs after the required API schema exists and before deploying matching catalog
+query consumers. It adds shared count and search predicates for title matching,
 show status and account-scoped playstate without replacing the old functions.
 Existing shows start with unknown status until the next metadata refresh.
 
 #### Manual execution and retries
 
-The versioned SQL files can be rerun in dependency order. For an existing catalog,
+The catalog SQL files can be rerun in dependency order. For an existing catalog,
 execute complete files in this order in a SQL editor:
 
 1. Sync `001_preserve_shared_studios.sql`, then `002_catalog_count_and_sort.sql`.
-2. API `001_api_baseline.sql`, `002_auth_sessions.sql`, then `003_watch_state_ownership.sql`.
-3. Sync `003_catalog_search_status_playstate.sql`.
+2. Ensure the API's own schema process has prepared `users.account_id`, `users.username`,
+   and the `played` columns used by catalog queries.
+3. Sync `003_catalog_search_status_playstate.sql`. It changes catalog objects only.
 
-The API migrations and Sync `003` each use one atomic SQL block; failures do not leave
-half-applied changes. Sync `003` retains an existing status column and recreates its
+Each catalog migration uses one atomic SQL block; failures do not leave
+half-applied changes. Migration `003` retains an existing status column and recreates its
 query functions. Missing prerequisites still produce an error. If your editor has
 an aborted transaction, execute `ROLLBACK` before retrying the complete file.
 `setup-db.sql` is the fresh-install catalog baseline. It runs atomically and refuses
 to run if any known catalog table, view, or function already exists, even if tables
 contain no rows. It never creates or alters API-owned tables.
-Provisioning and `scripts/migrate.sql` use psql commands and must run through psql,
+[`scripts/setup.sql`](scripts/setup.sql), provisioning, and
+[`scripts/migrate.sql`](scripts/migrate.sql) use psql commands and must run through psql,
 not a generic SQL editor. Afterwards, use the matching migration runner to record
 versions for manually applied changes. Existing objects must match the expected
 schema; rerunnability is not automatic repair of arbitrary schema differences.
+
+For manual first installation, run `psql -X -f scripts/setup.sql` with the admin
+connection environment. For upgrades, run
+`psql -X -f scripts/migrate.sql -f scripts/provision-db-role.sql`.
+Add `-v api_role=<login>` for a non-default API role. Use TLS for remote databases.
+Future catalog releases add a migration file and its versioned transaction in
+the migration runner; the existing upgrade workflow remains the entry point.
 
 #### Database users and permissions (PostgreSQL 19)
 
@@ -109,18 +146,21 @@ not the API's application accounts.
 
 | Login | Used by | Required access |
 |---|---|---|
-| `zplex_admin` | Manual migrations and **Migrate shared database** | `CONNECT` to `zplex`, `USAGE, CREATE` on `public`, and ownership of ZPlex tables, sequences, indexes, views, and functions, including `zplex_schema_migrations`. |
+| `zplex_admin` | Catalog setup and migrations | `CONNECT` to `zplex`, `USAGE, CREATE` on `public`, and ownership of catalog tables, indexes, views, functions, and `zplex_schema_migrations`. No API-table ownership is required. |
 | `zplex_sync` | Scheduled indexing and metadata refresh | `CONNECT`, schema `USAGE`, the catalog operations below, `MAINTAIN` on the two materialized views, and `EXECUTE` on the two refresh functions. No auth/user-data access or migration-ledger access. |
-| `zplex_api` (or your existing separate API login) | API runtime | `CONNECT`, schema `USAGE`, catalog reads and account/watch-data operations as listed in the [API guide](https://github.com/ZPlexLabs/zplex-api#database-runtime-permissions). No catalog writes, refreshes, or migrations. |
+| `zplex_api` (or your existing separate API login) | API service | Sync grants catalog reads and catalog query execution only. API-table access, ownership, schema creation, and Hibernate DDL permissions are managed separately by the API owner. No catalog writes, refreshes, or catalog ownership. |
 
-Neither runtime login needs `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`,
-`BYPASSRLS`, database/schema `CREATE`, object ownership, or role memberships. The migration
-login does not need cluster-wide superuser powers: it needs ownership of the
-project's objects. Owning the database alone does **not** make it the owner of
+Neither service login needs `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`,
+`BYPASSRLS`, database `CREATE`, catalog ownership, or role memberships. Sync also
+must not have schema `CREATE` or own public objects. API-owned tables and any
+schema `CREATE` needed by an API-managed Hibernate setup are outside Sync's control.
+The migration login needs ownership of catalog objects, not cluster-wide superuser
+powers. Owning the database alone does **not** make it the owner of
 pre-existing tables or functions.
 
-**Initial setup:** run [`scripts/create-db-users.sql`](scripts/create-db-users.sql)
-through psql as the database service's bootstrap administrator, connected to `zplex`.
+**Manual login helper (optional):** a person can run
+[`scripts/create-db-users.sql`](scripts/create-db-users.sql)
+through psql as the bootstrap administrator, connected to the already-created `zplex`.
 It creates missing `zplex_admin`, `zplex_sync`, and `zplex_api` logins, grants database
 `CONNECT` and schema `USAGE`, and grants schema `CREATE` only to `zplex_admin`:
 
@@ -140,24 +180,23 @@ Afterwards, use interactive psql's `\password zplex_admin`, `\password zplex_syn
 and `\password zplex_api` (or the service's secure password interface). New logins
 have no password until you set one. Do not put passwords in SQL files.
 
-Both setup scripts accept `-v api_role=<existing-or-new-api-login>` instead of
-the default `zplex_api`; use the same value for both. The GitHub workflow uses
-`zplex_api`. Custom login deployments should run the migration runner and grant
-script manually with that override rather than run the default workflow.
+The helper and catalog grant script accept `-v api_role=<login>` instead of
+the default `zplex_api`. Use that same role in both database workflow inputs.
+No workflow invokes the login helper.
 
 Setup rejects elevated runtime attributes, any runtime role membership (including
-non-inherited `SET ROLE` access), and effective database/schema `CREATE`. Have the
+non-inherited `SET ROLE` access), database `CREATE`, and Sync schema `CREATE`. Have the
 bootstrap administrator review/remove old direct grants, database ownership, or
 memberships first. If schema `CREATE` comes from `PUBLIC`, the schema owner must
 review that grant; scripts do not revoke shared schema/database privileges from
 unrelated users. Default PostgreSQL database `TEMPORARY` privileges are unchanged.
 
 For an existing database, have the current owner/bootstrap administrator transfer
-**only ZPlex objects** to `zplex_admin`, including the two refresh functions and
+**only catalog objects** to `zplex_admin`, including the two refresh functions and
 materialized views. For example, `ALTER TABLE public.shows OWNER TO zplex_admin;`
 and `ALTER FUNCTION public.refresh_show_details_mv() OWNER TO zplex_admin;`.
-Repeat for all project objects, not just these examples. Table-owned sequences
-and indexes follow their table. Avoid database-wide `REASSIGN OWNED` in a shared
+Repeat for all catalog objects, not API tables. Indexes follow their table.
+Avoid database-wide `REASSIGN OWNED` in a shared
 database because it can change unrelated objects. Merely granting `ALL` on a table
 does not authorize migrations to alter its definition.
 
@@ -171,10 +210,13 @@ PGPASSWORD="$ZPLEX_DATABASE_ADMIN_PASSWORD" PGSSLMODE=require \
   -f scripts/provision-db-role.sql
 ```
 
-The script requires the complete migration set and all known project objects to
-be owned by `zplex_admin`. It is transactional and rerunnable. It replaces grants
-on the named project objects for `PUBLIC` and both runtime roles, including old
-column/sequence/function grants. It never transfers ownership or changes passwords.
+The script requires the catalog baseline and catalog ownership by `zplex_admin`.
+It is transactional and rerunnable. It replaces grants only on named catalog
+objects for `PUBLIC` and both service roles, including old column/function grants.
+It never changes API-table grants, any identity sequences, ownership, or passwords.
+It reports pending API-dependent catalog functions during first installation.
+If Sync already has access to an API table, it fails and asks the API owner to
+remove that access; it does not repair API permissions itself.
 Other roles' explicit grants and unrelated objects are untouched. Review any
 additional users with explicit access separately.
 
@@ -204,11 +246,11 @@ on seasons/shows for empty-parent cleanup even though its direct deletes target 
 Catalog IDs are supplied by Sync, so it needs no sequence grants.
 
 The script revokes public execution of known project functions and grants API
-only the four current catalog query signatures. Legacy query overloads are not
-needed by current clients. New admin-created tables, sequences, and functions
-default to no runtime/`PUBLIC` grants (globally for this dedicated admin and in
-`public`); update explicit grants with future schema changes. Broad default table
-grants would expose accounts to Sync or permit API catalog writes.
+only the current catalog query signatures that have been installed. Legacy query
+overloads are not needed by current clients. Update explicit catalog grants with
+future schema changes. Sync scripts do not change global default privileges,
+because those could affect future API-managed tables. Avoid broad defaults that
+expose accounts to Sync or permit API catalog writes.
 
 | Configuration location | Username | Password |
 |---|---|---|
@@ -223,7 +265,8 @@ Never put migration credentials in runtime configuration.
 **Upgrading from the earlier provisioning script:** do not reuse an old copy.
 It transferred ownership and schema creation to `zplex_sync`; the current script
 deliberately refuses that state. Have the bootstrap administrator transfer only
-project ownership to `zplex_admin` and remove runtime schema `CREATE` first, then
+catalog ownership to `zplex_admin` and remove Sync schema `CREATE` first. Have the
+API owner separately reconcile any API ownership/grants left by older scripts, then
 run the updated setup, migrations, and grants in that order. No live database
 ownership or grants change merely by updating these files.
 

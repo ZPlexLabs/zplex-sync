@@ -1,12 +1,12 @@
-name: Migrate shared database
+name: Database - 2. Migrate catalog (existing database)
 
 on:
   workflow_dispatch:
     inputs:
-      api_ref:
-        description: Matching zplex-api release commit or branch
+      api_role:
+        description: Existing API database login (API schema is managed separately)
         required: true
-        default: main
+        default: zplex_api
 
 permissions:
   contents: read
@@ -17,25 +17,13 @@ concurrency:
 
 jobs:
   migrate:
+    name: Upgrade existing catalog and apply catalog grants
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          path: zplex-sync
-      - uses: actions/checkout@v7
-        with:
-          repository: ZPlexLabs/zplex-api
-          ref: ${{ inputs.api_ref }}
-          path: zplex-api
-      - name: Apply versioned schema changes
-        run: >
-          psql --no-psqlrc --no-password
-          -v api_baseline=zplex-api/api/src/main/resources/migrations/001_api_baseline.sql
-          -v api_sessions=zplex-api/api/src/main/resources/migrations/002_auth_sessions.sql
-          -v api_watch_state=zplex-api/api/src/main/resources/migrations/003_watch_state_ownership.sql
-          -f zplex-sync/scripts/migrate.sql
-          -f zplex-sync/scripts/provision-db-role.sql
+      - name: Check out catalog migrations
+        uses: actions/checkout@v7
+      - name: Apply catalog migrations (never creates or alters API tables)
         env:
           PGHOST: ${{ secrets.ZPLEX_DATABASE_HOST }}
           PGPORT: ${{ secrets.ZPLEX_DATABASE_PORT }}
@@ -43,3 +31,22 @@ jobs:
           PGPASSWORD: ${{ secrets.ZPLEX_DATABASE_ADMIN_PASSWORD }}
           PGDATABASE: zplex
           PGSSLMODE: require
+          API_DB_ROLE: ${{ inputs.api_role }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${PGHOST:?Set ZPLEX_DATABASE_HOST}"
+          : "${PGPORT:?Set ZPLEX_DATABASE_PORT}"
+          : "${PGUSER:?Set ZPLEX_DATABASE_ADMIN_USER}"
+          : "${PGPASSWORD:?Set ZPLEX_DATABASE_ADMIN_PASSWORD}"
+          : "${API_DB_ROLE:?Select the existing API database login}"
+          if psql --no-psqlrc --no-password -v api_role="$API_DB_ROLE" \
+              -f scripts/migrate.sql -f scripts/provision-db-role.sql; then
+            echo "## Catalog migrations complete" >> "$GITHUB_STEP_SUMMARY"
+            echo "Pending catalog versions and catalog grants were applied. API tables were not changed." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Catalog upgrade failed. Check setup, API schema prerequisites, and catalog ownership in the SQL error."
+            echo "## Catalog migration failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Review the SQL error. Each migration and its ledger entry are atomic; successfully committed earlier versions are retained." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

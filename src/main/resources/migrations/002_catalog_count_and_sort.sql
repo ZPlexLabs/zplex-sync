@@ -1,5 +1,8 @@
 -- Apply with the matching API update; no catalog data is rebuilt.
-BEGIN;
+DO $migration$
+BEGIN
+SET LOCAL search_path = public, pg_catalog;
+PERFORM pg_advisory_xact_lock(209151998);
 DROP FUNCTION IF EXISTS count_media(text, int[], text[], int[], int[], boolean, text[], boolean, text[], int[]);
 
 CREATE OR REPLACE FUNCTION search_media(
@@ -150,4 +153,5 @@ BEGIN
     RETURN total;
 END;
 $$ LANGUAGE plpgsql;
-COMMIT;
+END;
+$migration$;

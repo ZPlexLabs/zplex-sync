@@ -1,0 +1,66 @@
+name: Database - 1. Set up catalog (first run only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_role:
+        description: Existing API database login (no users are created)
+        required: true
+        default: zplex_api
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zplex-sync
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Create empty catalog or safely skip existing catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out catalog SQL
+        uses: actions/checkout@v7
+      - name: First-time catalog setup (never creates API tables)
+        env:
+          PGHOST: ${{ secrets.ZPLEX_DATABASE_HOST }}
+          PGPORT: ${{ secrets.ZPLEX_DATABASE_PORT }}
+          PGUSER: ${{ secrets.ZPLEX_DATABASE_ADMIN_USER }}
+          PGPASSWORD: ${{ secrets.ZPLEX_DATABASE_ADMIN_PASSWORD }}
+          PGDATABASE: zplex
+          PGSSLMODE: require
+          API_DB_ROLE: ${{ inputs.api_role }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${PGHOST:?Set ZPLEX_DATABASE_HOST}"
+          : "${PGPORT:?Set ZPLEX_DATABASE_PORT}"
+          : "${PGUSER:?Set ZPLEX_DATABASE_ADMIN_USER}"
+          : "${PGPASSWORD:?Set ZPLEX_DATABASE_ADMIN_PASSWORD}"
+          : "${API_DB_ROLE:?Select the existing API database login}"
+          if psql --no-psqlrc --no-password -v api_role="$API_DB_ROLE" \
+              -f scripts/setup.sql | tee "$RUNNER_TEMP/catalog-setup.log"; then
+            result=$(sed -n 's/^CATALOG_SETUP_RESULT=//p' "$RUNNER_TEMP/catalog-setup.log")
+            case "$result" in
+              created)
+                echo "## Catalog baseline created" >> "$GITHUB_STEP_SUMMARY"
+                echo "API tables were not changed. Once API schema is prepared, run **Database - 2. Migrate catalog**." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+              skipped)
+                echo "::notice::Catalog already exists; setup made no changes. Use the migration workflow."
+                echo "## Skipped - catalog already exists" >> "$GITHUB_STEP_SUMMARY"
+                echo "No schema, data, ledger, or permissions were changed. Use **Database - 2. Migrate catalog**." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+              *)
+                echo "::error::Setup returned an unrecognized result; inspect the SQL output."
+                exit 1
+                ;;
+            esac
+          else
+            echo "::error::Catalog setup failed. Inspect the SQL error; partial catalogs are never overwritten."
+            echo "## Catalog setup failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Review the SQL error. Setup does not create database users or API tables." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

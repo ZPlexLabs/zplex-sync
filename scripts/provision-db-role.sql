@@ -4,11 +4,7 @@
     \set api_role zplex_api
 \endif
 
-BEGIN;
-SET LOCAL search_path = pg_catalog;
-SET LOCAL lock_timeout = '10s';
-SELECT pg_advisory_xact_lock(209151998);
-SELECT set_config('zplex.api_role', :'api_role', true) AS api_role_setting \gset
+SELECT set_config('zplex.api_role', :'api_role', false) AS api_role_setting \gset
 
 DO $$
 DECLARE
@@ -16,10 +12,12 @@ DECLARE
     obj record;
     col record;
     privileges record;
-    sequence_name regclass;
     api_role text := current_setting('zplex.api_role');
     admin_oid oid := 'zplex_admin'::regrole;
 BEGIN
+    SET LOCAL search_path = pg_catalog;
+    SET LOCAL lock_timeout = '10s';
+    PERFORM pg_advisory_xact_lock(209151998);
     IF api_role IN ('zplex_admin', 'zplex_sync') THEN
         RAISE EXCEPTION 'The API must have a separate runtime login';
     END IF;
@@ -37,20 +35,31 @@ BEGIN
         IF has_database_privilege(runtime_role, current_database(), 'CREATE') THEN
             RAISE EXCEPTION '% has database CREATE privileges; remove ownership or excess grants first', runtime_role;
         END IF;
-        IF EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+        IF runtime_role = 'zplex_sync' AND (
+            EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
                 AND relowner = runtime_role::regrole)
             OR EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-                AND proowner = runtime_role::regrole)
+                AND proowner = runtime_role::regrole))
         THEN
-            RAISE EXCEPTION '% owns public objects; transfer ZPlex objects to zplex_admin before provisioning', runtime_role;
+            RAISE EXCEPTION 'zplex_sync must not own public objects; reconcile ownership with each service owner before provisioning';
         END IF;
     END LOOP;
 
     IF has_schema_privilege('zplex_sync', 'public', 'CREATE')
-        OR has_schema_privilege(api_role, 'public', 'CREATE')
     THEN
-        RAISE EXCEPTION 'Runtime roles have effective public schema CREATE; have the schema owner review direct/PUBLIC grants before retrying';
+        RAISE EXCEPTION 'zplex_sync has effective public schema CREATE; have the schema owner review direct/PUBLIC grants before retrying';
     END IF;
+    FOR obj IN SELECT c.oid, c.relname FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+            AND c.relname IN ('users', 'refresh_tokens', 'auth_sessions', 'auth_refresh_tokens',
+                'user_blacklist', 'watch_progress', 'played', 'watchlist', 'playlist', 'playlist_item')
+    LOOP
+        IF has_table_privilege('zplex_sync', obj.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            OR has_any_column_privilege('zplex_sync', obj.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+        THEN
+            RAISE EXCEPTION 'zplex_sync has access to API-owned table %. Ask the API table owner to remove it; Sync will not change API grants.', obj.relname;
+        END IF;
+    END LOOP;
 
     FOR privileges IN SELECT * FROM (VALUES
         ('files', 'SELECT, INSERT, UPDATE, DELETE', 'SELECT'),
@@ -68,16 +77,6 @@ BEGIN
         ('show_external_links', 'SELECT, INSERT, DELETE', NULL),
         ('movie_details_mv', 'MAINTAIN', 'SELECT'),
         ('show_details_mv', 'MAINTAIN', 'SELECT'),
-        ('users', NULL, 'SELECT, INSERT, UPDATE, DELETE'),
-        ('auth_sessions', NULL, 'SELECT, INSERT, UPDATE, DELETE'),
-        ('auth_refresh_tokens', NULL, 'SELECT, INSERT, UPDATE'),
-        ('refresh_tokens', NULL, 'DELETE'),
-        ('user_blacklist', NULL, 'SELECT, INSERT, DELETE'),
-        ('watch_progress', NULL, 'SELECT, INSERT, UPDATE, DELETE'),
-        ('played', NULL, 'SELECT, INSERT, DELETE'),
-        ('watchlist', NULL, 'SELECT, INSERT, DELETE'),
-        ('playlist', NULL, 'SELECT, INSERT, UPDATE, DELETE'),
-        ('playlist_item', NULL, 'SELECT, INSERT, UPDATE, DELETE'),
         ('zplex_schema_migrations', NULL, NULL)
     ) AS permissions(relation, sync_grants, api_grants)
     LOOP
@@ -104,26 +103,6 @@ BEGIN
                 privileges.api_grants, privileges.relation, api_role);
         END IF;
     END LOOP;
-    EXECUTE format('GRANT SELECT (user_id) ON public.refresh_tokens TO %I', api_role);
-
-    FOR privileges IN SELECT * FROM (VALUES
-        ('refresh_tokens', false), ('watch_progress', true), ('played', true),
-        ('watchlist', true), ('playlist', true), ('playlist_item', true)
-    ) AS identities(relation, api_usage)
-    LOOP
-        sequence_name := pg_get_serial_sequence(format('public.%I', privileges.relation), 'id')::regclass;
-        IF sequence_name IS NULL THEN
-            RAISE EXCEPTION 'public.% has no identity sequence', privileges.relation;
-        END IF;
-        IF (SELECT relowner FROM pg_class WHERE oid = sequence_name) <> admin_oid THEN
-            RAISE EXCEPTION '% must be owned by zplex_admin', sequence_name;
-        END IF;
-        EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, zplex_sync, %I', sequence_name, api_role);
-        IF privileges.api_usage THEN
-            EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', sequence_name, api_role);
-        END IF;
-    END LOOP;
-
     FOR privileges IN SELECT * FROM (VALUES
         ('refresh_movie_details_mv()', false),
         ('refresh_show_details_mv()', false),
@@ -135,6 +114,15 @@ BEGIN
         ('count_catalog_media(text,integer[],text[],integer[],integer[],text,boolean,text[],boolean,text[],integer[],text,text,text,uuid)', true)
     ) AS functions(signature, api_execute)
     LOOP
+        IF to_regprocedure('public.' || privileges.signature) IS NULL
+            AND privileges.signature LIKE ANY (ARRAY['catalog_candidates(%', 'search_catalog_media(%', 'count_catalog_media(%'])
+        THEN
+            IF EXISTS (SELECT FROM public.zplex_schema_migrations WHERE version = 'catalog:003') THEN
+                RAISE EXCEPTION 'catalog:003 is recorded but function % is missing', privileges.signature;
+            END IF;
+            RAISE NOTICE '[PENDING] Function % requires catalog migration 003 after API schema is prepared', privileges.signature;
+            CONTINUE;
+        END IF;
         SELECT p.oid::regprocedure AS signature, p.proowner INTO STRICT obj
         FROM pg_proc p WHERE p.oid = ('public.' || privileges.signature)::regprocedure;
         IF obj.proowner <> admin_oid THEN
@@ -167,20 +155,10 @@ BEGIN
         IF NOT has_database_privilege(runtime_role, current_database(), 'CONNECT')
             OR NOT has_schema_privilege(runtime_role, 'public', 'USAGE')
         THEN
-            RAISE EXCEPTION '% needs database CONNECT and schema USAGE; run create-db-users.sql first', runtime_role;
+            RAISE EXCEPTION '% needs database CONNECT and schema USAGE; ask the bootstrap administrator to grant them', runtime_role;
         END IF;
-    END LOOP;
-    FOR privileges IN SELECT * FROM (VALUES (''), (' IN SCHEMA public')) AS scopes(clause)
-    LOOP
-        EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE zplex_admin%s REVOKE ALL ON TABLES FROM PUBLIC, zplex_sync, %I',
-            privileges.clause, api_role);
-        EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE zplex_admin%s REVOKE ALL ON SEQUENCES FROM PUBLIC, zplex_sync, %I',
-            privileges.clause, api_role);
-        EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE zplex_admin%s REVOKE ALL ON FUNCTIONS FROM PUBLIC, zplex_sync, %I',
-            privileges.clause, api_role);
     END LOOP;
 END;
 $$;
-COMMIT;
 
-\echo 'Compartmentalized runtime grants applied; no passwords or object ownership were changed.'
+\echo '[READY] Catalog-only grants applied. API table definitions, grants, sequences, and ownership were not changed.'

@@ -1,8 +1,8 @@
-name: Refresh catalog metadata
+name: Catalog - Refresh metadata (monthly)
 
 # Monthly full metadata refresh (posters, thumbnails, ratings, ...). Runs a normal indexing pass
 # first, then re-fetches every indexed title. Disable it from the Actions tab independently of
-# "Sync media catalog".
+# "Catalog - Sync Drive changes".
 on:
   schedule:
     - cron: '0 3 1 * *'  # 1st of every month at 03:00 UTC
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 
-# Shared with "Sync media catalog" so the two never write to the database at the same time
+# Shared with catalog setup, migrations, and indexing.
 concurrency:
   group: zplex-sync
   cancel-in-progress: false

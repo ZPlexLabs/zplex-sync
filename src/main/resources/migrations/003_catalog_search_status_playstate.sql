@@ -2,10 +2,16 @@ DO $migration$
 BEGIN
 SET LOCAL search_path = public, pg_catalog;
 PERFORM pg_advisory_xact_lock(209151998);
-IF NOT EXISTS (SELECT FROM pg_attribute
-    WHERE attrelid = to_regclass('public.users') AND attname = 'account_id' AND NOT attisdropped)
+IF EXISTS (
+    SELECT FROM (VALUES ('users', 'account_id'), ('users', 'username'),
+        ('played', 'id'), ('played', 'username'), ('played', 'media_type'), ('played', 'tmdb_id'),
+        ('played', 'season_number'), ('played', 'episode_number')) AS required(relation, column_name)
+    WHERE NOT EXISTS (SELECT FROM pg_attribute
+        WHERE attrelid = to_regclass(format('public.%I', required.relation))
+            AND attname = required.column_name AND NOT attisdropped)
+)
 THEN
-    RAISE EXCEPTION 'Apply API migration 002_auth_sessions.sql before catalog migration 003';
+    RAISE EXCEPTION 'API schema is not ready: users/account_id and played columns are required. Prepare API schema separately, then retry catalog migration 003. Sync does not create or alter API tables.';
 END IF;
 ALTER TABLE shows ADD COLUMN IF NOT EXISTS catalog_status text;
 IF NOT EXISTS (SELECT FROM pg_constraint
