@@ -64,8 +64,10 @@ the title ID as a stable tie-breaker.
 For coordinated releases, run **Migrate shared database** manually from GitHub Actions
 and select the matching API ref before deploying. It uses the same database host, port and
 concurrency group as the index jobs but authenticates with `ZPLEX_DATABASE_ADMIN_USER` and
-`ZPLEX_DATABASE_ADMIN_PASSWORD`. It then uses `SET ROLE zplex_sync` so schema objects
-remain owned by the provisioned migration role. It does not run indexing. It initializes an empty
+`ZPLEX_DATABASE_ADMIN_PASSWORD`. Migrations run directly as that administrator, without
+switching to the limited `zplex_sync` runtime role. The administrator must have authority
+to alter existing ZPlex objects; new objects are owned by the administrator. The workflow
+does not run indexing. It initializes an empty
 catalog; on an existing catalog it records the baseline without rebuilding views or tables.
 
 Applied versions are recorded in `zplex_schema_migrations`. Use an API ref containing
@@ -98,7 +100,13 @@ not a generic SQL editor. Afterwards, use the matching migration runner to recor
 versions for manually applied changes. Existing objects must match the expected
 schema; rerunnability is not automatic repair of arbitrary schema differences.
 
-#### Provision the Sync database login
+#### Legacy owner-role provisioning
+
+The script below grants schema creation and object ownership to `zplex_sync`; it is
+not a least-privilege runtime provisioning script. **Do not run it for a limited
+`zplex_sync` indexing user.** Migrations use the separate admin credentials above and
+do not require this ownership transfer. Existing runtime grants must also cover any
+new catalog objects introduced by migrations.
 
 Connect to the `zplex` database on PostgreSQL 19 as its administrator. Set `DB_HOST`,
 `DB_PORT`, `ZPLEX_DATABASE_ADMIN_USER`, and `ZPLEX_DATABASE_ADMIN_PASSWORD`, then run
@@ -117,8 +125,8 @@ functions. The administrator must have authority over existing objects and be ab
 `SET ROLE zplex_sync` to transfer ownership. If the administrator cannot create roles
 through SQL, provision the login first. For a new SQL-created login, set its password
 interactively using `\password zplex_sync` as the role administrator. Set the GitHub secrets
-`ZPLEX_DATABASE_ADMIN_USER` and `ZPLEX_DATABASE_ADMIN_PASSWORD` for migrations; the
-administrator must be able to `SET ROLE zplex_sync`. Normal indexing continues to use
+`ZPLEX_DATABASE_ADMIN_USER` and `ZPLEX_DATABASE_ADMIN_PASSWORD` for migrations.
+Normal indexing continues to use
 `ZPLEX_DATABASE_USERNAME` and `ZPLEX_DATABASE_PASSWORD`. Keep admin credentials out of
 the indexing jobs and API runtime.
 
