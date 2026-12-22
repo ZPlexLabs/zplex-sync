@@ -3,7 +3,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 plugins {
     kotlin("jvm") version "2.3.21"
     id("com.gradleup.shadow") version "9.6.1"
-    id("com.google.devtools.ksp") version "2.3.11"
+    id("com.google.devtools.ksp") version "2.3.16"
 }
 
 group = "zechs.zplex.sync"
