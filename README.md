@@ -400,7 +400,9 @@ All placeholders in `src/main/resources/application.properties` are required tod
   `SslOptions` instead of the deprecated `.ssl(true)` setter. TLS trust uses the JVM
   default truststore — add your provider CA if it is not publicly trusted.
 
-## No tests
+## Continuous integration
 
-This service ships without a test suite by project policy; verify changes with
-`./gradlew build` and a manual/dry run.
+Pull requests, including Renovate updates, and pushes to `main` run
+`./gradlew --no-daemon clean build shadowJar` on JDK 21. This builds the executable
+JAR and runs the Gradle test task; there are currently no tests in this repository.
+Verify behavior separately with a manual/dry run.
