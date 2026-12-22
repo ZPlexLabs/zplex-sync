@@ -41,7 +41,7 @@ dependencies {
     implementation("org.postgresql:postgresql:$postgresSqlDriver")
 
     // Google API Client Libraries
-    implementation("com.google.auth:google-auth-library-oauth2-http:1.50.0")
+    implementation("com.google.auth:google-auth-library-oauth2-http:1.61.0")
     implementation("com.google.oauth-client:google-oauth-client-jetty:1.40.0")
     implementation("com.google.apis:google-api-services-drive:v3-rev20261211-2.9.4")
 
