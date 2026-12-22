@@ -100,6 +100,95 @@ not a generic SQL editor. Afterwards, use the matching migration runner to recor
 versions for manually applied changes. Existing objects must match the expected
 schema; rerunnability is not automatic repair of arbitrary schema differences.
 
+#### Database users and permissions (PostgreSQL 19)
+
+Use separate logins for migrations and runtime work. These are PostgreSQL roles,
+not the API's application accounts.
+
+| Login | Used by | Required access |
+|---|---|---|
+| `zplex_admin` | Manual migrations and **Migrate shared database** | `CONNECT` to `zplex`, `USAGE, CREATE` on `public`, and ownership of ZPlex tables, sequences, indexes, views, and functions, including `zplex_schema_migrations`. |
+| `zplex_sync` | Scheduled indexing and metadata refresh | `CONNECT`, schema `USAGE`, catalog-table `SELECT, INSERT, UPDATE, DELETE`, materialized-view `SELECT`, and `EXECUTE` on the two refresh functions. No auth/user-data access or migration-ledger writes. |
+| `zplex_api` (or your existing separate API login) | API runtime | `CONNECT`, schema `USAGE`, catalog `SELECT`, auth/user-data `SELECT, INSERT, UPDATE, DELETE`, `USAGE` on their identity sequences, and `EXECUTE` on catalog query functions. No catalog writes or migrations. |
+
+Neither runtime login needs `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `BYPASSRLS`,
+schema `CREATE`, object ownership, or membership in `zplex_admin`. The migration
+login does not need cluster-wide superuser powers: it needs ownership of the
+project's objects. Owning the database alone does **not** make it the owner of
+pre-existing tables or functions.
+
+**Initial setup:** use the database service's bootstrap administrator to create
+missing logins, then set passwords interactively with psql's `\password <role>`
+(or the service's secure password interface). Do not put passwords in SQL files:
+
+```sql
+CREATE ROLE zplex_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE zplex_sync LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE zplex_api LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+GRANT CONNECT ON DATABASE zplex TO zplex_admin, zplex_sync, zplex_api;
+GRANT USAGE ON SCHEMA public TO zplex_admin, zplex_sync, zplex_api;
+GRANT CREATE ON SCHEMA public TO zplex_admin;
+```
+
+Run this in `zplex`, only creating roles that do not already exist. Substitute your
+existing API role for `zplex_api` if applicable. These grants do not remove old
+privileges: check role memberships, inherited `PUBLIC` privileges, and ownership
+on an existing installation. Runtime roles must not have effective schema `CREATE`.
+Do not grant either runtime role membership in the migration role.
+
+For an existing database, have the current owner/bootstrap administrator transfer
+**only ZPlex objects** to `zplex_admin`, including the two refresh functions and
+materialized views. For example, `ALTER TABLE public.shows OWNER TO zplex_admin;`
+and `ALTER FUNCTION public.refresh_show_details_mv() OWNER TO zplex_admin;`.
+Repeat for all project objects, not just these examples. Table-owned sequences
+and indexes follow their table. Avoid database-wide `REASSIGN OWNED` in a shared
+database because it can change unrelated objects. Merely granting `ALL` on a table
+does not authorize migrations to alter its definition.
+
+**After migrations:** connect as `zplex_admin` and grant runtime access to the
+objects now present. This catalog grant block can be rerun:
+
+```sql
+BEGIN;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    public.files, public.movies, public.movie_casts, public.movie_crews,
+    public.movie_external_links, public.genres, public.studios, public.shows,
+    public.show_casts, public.show_crews, public.show_external_links,
+    public.seasons, public.episodes
+TO zplex_sync;
+
+GRANT SELECT ON TABLE public.movie_details_mv, public.show_details_mv TO zplex_sync;
+REVOKE EXECUTE ON FUNCTION public.refresh_movie_details_mv(),
+    public.refresh_show_details_mv() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.refresh_movie_details_mv(),
+    public.refresh_show_details_mv() TO zplex_sync;
+COMMIT;
+```
+
+Refresh functions are `SECURITY DEFINER`: they run the refresh as their owner,
+`zplex_admin`, so Sync does not need ownership or a direct `MAINTAIN` grant on the
+views. Keep their owning role trusted and `public` unwritable by runtime/untrusted
+roles. PostgreSQL 19 otherwise requires `MAINTAIN` for a direct
+[`REFRESH MATERIALIZED VIEW`](https://www.postgresql.org/docs/19/sql-refreshmaterializedview.html).
+Current catalog IDs are supplied by Sync, so it needs no sequence grants.
+
+For API table, sequence, and query-function grants, see the
+[API database permissions](https://github.com/ZPlexLabs/zplex-api#database-runtime-permissions).
+Grant access to new objects after each schema release; broad default grants on
+every future `public` table would expose auth tables to Sync or permit API catalog
+writes. The migration workflow does not provision runtime grants automatically.
+
+| Configuration location | Username | Password |
+|---|---|---|
+| Sync repository migration secrets | `ZPLEX_DATABASE_ADMIN_USER=zplex_admin` | `ZPLEX_DATABASE_ADMIN_PASSWORD` |
+| Sync repository indexing secrets | `ZPLEX_DATABASE_USERNAME=zplex_sync` | `ZPLEX_DATABASE_PASSWORD` |
+| API deployment environment | `ZPLEX_DATABASE_USERNAME=zplex_api` (or existing API login) | `ZPLEX_DATABASE_PASSWORD` |
+
+API and Sync use the same runtime variable names in **separate environments**;
+they should not share database credentials. `zplex-stream` needs no PostgreSQL login.
+Never put migration credentials in runtime configuration.
+
 #### Legacy owner-role provisioning
 
 The script below grants schema creation and object ownership to `zplex_sync`; it is
