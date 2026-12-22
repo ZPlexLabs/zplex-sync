@@ -43,7 +43,7 @@ dependencies {
     // Google API Client Libraries
     implementation("com.google.auth:google-auth-library-oauth2-http:1.50.0")
     implementation("com.google.oauth-client:google-oauth-client-jetty:1.39.0")
-    implementation("com.google.apis:google-api-services-drive:v3-rev20260720-2.0.0")
+    implementation("com.google.apis:google-api-services-drive:v3-rev20261211-2.9.4")
 
     // Kotlin coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$kotlinCoroutines")
