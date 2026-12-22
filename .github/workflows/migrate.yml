@@ -35,6 +35,7 @@ jobs:
           -v api_sessions=zplex-api/api/src/main/resources/migrations/002_auth_sessions.sql
           -v api_watch_state=zplex-api/api/src/main/resources/migrations/003_watch_state_ownership.sql
           -f zplex-sync/scripts/migrate.sql
+          -f zplex-sync/scripts/provision-db-role.sql
         env:
           PGHOST: ${{ secrets.ZPLEX_DATABASE_HOST }}
           PGPORT: ${{ secrets.ZPLEX_DATABASE_PORT }}

@@ -67,7 +67,7 @@ concurrency group as the index jobs but authenticates with `ZPLEX_DATABASE_ADMIN
 `ZPLEX_DATABASE_ADMIN_PASSWORD`. Migrations run directly as that administrator, without
 switching to the limited `zplex_sync` runtime role. The administrator must have authority
 to alter existing ZPlex objects; new objects are owned by the administrator. The workflow
-does not run indexing. It initializes an empty
+also applies the compartmentalized runtime grants after migrations. It does not run indexing. It initializes an empty
 catalog; on an existing catalog it records the baseline without rebuilding views or tables.
 
 Applied versions are recorded in `zplex_schema_migrations`. Use an API ref containing
@@ -108,11 +108,11 @@ not the API's application accounts.
 | Login | Used by | Required access |
 |---|---|---|
 | `zplex_admin` | Manual migrations and **Migrate shared database** | `CONNECT` to `zplex`, `USAGE, CREATE` on `public`, and ownership of ZPlex tables, sequences, indexes, views, and functions, including `zplex_schema_migrations`. |
-| `zplex_sync` | Scheduled indexing and metadata refresh | `CONNECT`, schema `USAGE`, catalog-table `SELECT, INSERT, UPDATE, DELETE`, materialized-view `SELECT`, and `EXECUTE` on the two refresh functions. No auth/user-data access or migration-ledger writes. |
-| `zplex_api` (or your existing separate API login) | API runtime | `CONNECT`, schema `USAGE`, catalog `SELECT`, auth/user-data `SELECT, INSERT, UPDATE, DELETE`, `USAGE` on their identity sequences, and `EXECUTE` on catalog query functions. No catalog writes or migrations. |
+| `zplex_sync` | Scheduled indexing and metadata refresh | `CONNECT`, schema `USAGE`, the catalog operations below, `MAINTAIN` on the two materialized views, and `EXECUTE` on the two refresh functions. No auth/user-data access or migration-ledger access. |
+| `zplex_api` (or your existing separate API login) | API runtime | `CONNECT`, schema `USAGE`, catalog reads and account/watch-data operations as listed in the [API guide](https://github.com/ZPlexLabs/zplex-api#database-runtime-permissions). No catalog writes, refreshes, or migrations. |
 
-Neither runtime login needs `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `BYPASSRLS`,
-schema `CREATE`, object ownership, or membership in `zplex_admin`. The migration
+Neither runtime login needs `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`,
+`BYPASSRLS`, database/schema `CREATE`, object ownership, or role memberships. The migration
 login does not need cluster-wide superuser powers: it needs ownership of the
 project's objects. Owning the database alone does **not** make it the owner of
 pre-existing tables or functions.
@@ -138,11 +138,17 @@ Afterwards, use interactive psql's `\password zplex_admin`, `\password zplex_syn
 and `\password zplex_api` (or the service's secure password interface). New logins
 have no password until you set one. Do not put passwords in SQL files.
 
-The script uses the recommended `zplex_api` name; if keeping an existing API
-login, grant it the same database/schema access instead. These grants do not remove old
-privileges: check role memberships, inherited `PUBLIC` privileges, and ownership
-on an existing installation. Runtime roles must not have effective schema `CREATE`.
-Do not grant either runtime role membership in the migration role.
+Both setup scripts accept `-v api_role=<existing-or-new-api-login>` instead of
+the default `zplex_api`; use the same value for both. The GitHub workflow uses
+`zplex_api`. Custom login deployments should run the migration runner and grant
+script manually with that override rather than run the default workflow.
+
+Setup rejects elevated runtime attributes, any runtime role membership (including
+non-inherited `SET ROLE` access), and effective database/schema `CREATE`. Have the
+bootstrap administrator review/remove old direct grants, database ownership, or
+memberships first. If schema `CREATE` comes from `PUBLIC`, the schema owner must
+review that grant; scripts do not revoke shared schema/database privileges from
+unrelated users. Default PostgreSQL database `TEMPORARY` privileges are unchanged.
 
 For an existing database, have the current owner/bootstrap administrator transfer
 **only ZPlex objects** to `zplex_admin`, including the two refresh functions and
@@ -153,38 +159,54 @@ and indexes follow their table. Avoid database-wide `REASSIGN OWNED` in a shared
 database because it can change unrelated objects. Merely granting `ALL` on a table
 does not authorize migrations to alter its definition.
 
-**After migrations:** connect as `zplex_admin` and grant runtime access to the
-objects now present. This catalog grant block can be rerun:
+**After migrations:** run [`scripts/provision-db-role.sql`](scripts/provision-db-role.sql)
+as `zplex_admin`, connected to `zplex`. The GitHub migration workflow does this
+automatically. For manual migrations, run it explicitly:
 
-```sql
-BEGIN;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-    public.files, public.movies, public.movie_casts, public.movie_crews,
-    public.movie_external_links, public.genres, public.studios, public.shows,
-    public.show_casts, public.show_crews, public.show_external_links,
-    public.seasons, public.episodes
-TO zplex_sync;
-
-GRANT SELECT ON TABLE public.movie_details_mv, public.show_details_mv TO zplex_sync;
-REVOKE EXECUTE ON FUNCTION public.refresh_movie_details_mv(),
-    public.refresh_show_details_mv() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.refresh_movie_details_mv(),
-    public.refresh_show_details_mv() TO zplex_sync;
-COMMIT;
+```sh
+PGPASSWORD="$ZPLEX_DATABASE_ADMIN_PASSWORD" PGSSLMODE=require \
+  psql -X -h "$DB_HOST" -p "$DB_PORT" -U "$ZPLEX_DATABASE_ADMIN_USER" -d zplex \
+  -f scripts/provision-db-role.sql
 ```
 
-Refresh functions are `SECURITY DEFINER`: they run the refresh as their owner,
-`zplex_admin`, so Sync does not need ownership or a direct `MAINTAIN` grant on the
-views. Keep their owning role trusted and `public` unwritable by runtime/untrusted
-roles. PostgreSQL 19 otherwise requires `MAINTAIN` for a direct
-[`REFRESH MATERIALIZED VIEW`](https://www.postgresql.org/docs/19/sql-refreshmaterializedview.html).
-Current catalog IDs are supplied by Sync, so it needs no sequence grants.
+The script requires the complete migration set and all known project objects to
+be owned by `zplex_admin`. It is transactional and rerunnable. It replaces grants
+on the named project objects for `PUBLIC` and both runtime roles, including old
+column/sequence/function grants. It never transfers ownership or changes passwords.
+Other roles' explicit grants and unrelated objects are untouched. Review any
+additional users with explicit access separately.
 
-For API table, sequence, and query-function grants, see the
-[API database permissions](https://github.com/ZPlexLabs/zplex-api#database-runtime-permissions).
-Grant access to new objects after each schema release; broad default grants on
-every future `public` table would expose auth tables to Sync or permit API catalog
-writes. The migration workflow does not provision runtime grants automatically.
+Sync permissions follow the SQL in
+[`TmdbRepository`](src/main/kotlin/data/repository/TmdbRepository.kt) and the two
+refresh calls in [`IndexingService`](src/main/kotlin/data/repository/IndexingService.kt):
+
+| Catalog objects | `zplex_sync` privileges | Reason |
+|---|---|---|
+| `files` | `SELECT, INSERT, UPDATE, DELETE` | Reconcile Drive files and remove missing files. |
+| `movies`, `episodes` | `SELECT, INSERT, UPDATE` | Index and refresh metadata; removal cascades from `files`. |
+| `shows`, `seasons` | `SELECT, INSERT, UPDATE, DELETE` | Index/refresh plus trigger-driven removal of empty parents. |
+| `genres` | `SELECT, INSERT` | Discover and insert missing genre IDs; no updates/deletes in Sync. |
+| `studios` | `SELECT, INSERT, UPDATE` | Discover studios and upsert refreshed metadata; shared studios are not deleted. |
+| Movie/show casts, crews, external links | `SELECT, INSERT, DELETE` | Replace child metadata by title ID; no in-place updates. |
+| `movie_details_mv`, `show_details_mv` | `MAINTAIN` only | Refresh the existing views; no ownership, DDL, or view reads needed by Sync. |
+| `refresh_movie_details_mv()`, `refresh_show_details_mv()` | `EXECUTE` | Current Sync calls these wrappers. |
+| API auth/user-data tables, all sequences, migration ledger, API query functions | None | Not used by indexing or metadata refresh. |
+
+Both refresh functions are `SECURITY INVOKER`, with a fixed search path. Existing
+definitions are changed by provisioning as well as the fresh baseline. They use
+the caller's PostgreSQL 19
+[`MAINTAIN`](https://www.postgresql.org/docs/19/sql-refreshmaterializedview.html)
+privilege rather than executing as `zplex_admin`. API cannot call them or refresh
+views directly. Trigger functions also run as the caller; Sync needs `DELETE`
+on seasons/shows for empty-parent cleanup even though its direct deletes target files.
+Catalog IDs are supplied by Sync, so it needs no sequence grants.
+
+The script revokes public execution of known project functions and grants API
+only the four current catalog query signatures. Legacy query overloads are not
+needed by current clients. New admin-created tables, sequences, and functions
+default to no runtime/`PUBLIC` grants (globally for this dedicated admin and in
+`public`); update explicit grants with future schema changes. Broad default table
+grants would expose accounts to Sync or permit API catalog writes.
 
 | Configuration location | Username | Password |
 |---|---|---|
@@ -196,40 +218,12 @@ API and Sync use the same runtime variable names in **separate environments**;
 they should not share database credentials. `zplex-stream` needs no PostgreSQL login.
 Never put migration credentials in runtime configuration.
 
-#### Legacy owner-role provisioning
-
-The script below grants schema creation and object ownership to `zplex_sync`; it is
-not a least-privilege runtime provisioning script. **Do not run it for a limited
-`zplex_sync` indexing user.** Migrations use the separate admin credentials above and
-do not require this ownership transfer. Existing runtime grants must also cover any
-new catalog objects introduced by migrations.
-
-Connect to the `zplex` database on PostgreSQL 19 as its administrator. Set `DB_HOST`,
-`DB_PORT`, `ZPLEX_DATABASE_ADMIN_USER`, and `ZPLEX_DATABASE_ADMIN_PASSWORD`, then run
-this from the repository root:
-
-```sh
-PGPASSWORD="$ZPLEX_DATABASE_ADMIN_PASSWORD" PGSSLMODE=require \
-  psql -X -h "$DB_HOST" -p "$DB_PORT" -U "$ZPLEX_DATABASE_ADMIN_USER" -d zplex \
-  -f scripts/provision-db-role.sql
-```
-
-The script creates `zplex_sync` if absent and grants `CONNECT`, plus `USAGE` and `CREATE`
-on `public`. If ZPlex objects already exist, it transfers only those known objects to
-`zplex_sync`: table grants alone cannot authorize `ALTER TABLE` or replacement of existing
-functions. The administrator must have authority over existing objects and be able to
-`SET ROLE zplex_sync` to transfer ownership. If the administrator cannot create roles
-through SQL, provision the login first. For a new SQL-created login, set its password
-interactively using `\password zplex_sync` as the role administrator. Set the GitHub secrets
-`ZPLEX_DATABASE_ADMIN_USER` and `ZPLEX_DATABASE_ADMIN_PASSWORD` for migrations.
-Normal indexing continues to use
-`ZPLEX_DATABASE_USERNAME` and `ZPLEX_DATABASE_PASSWORD`. Keep admin credentials out of
-the indexing jobs and API runtime.
-
-If the API uses a separate login, supply its **existing** role name with `-v api_role=<role>`
-when running the provisioning script, especially before transferring an existing installation.
-Run it again with that same option **after** migration to grant runtime access to new objects.
-The script does not create the API role or grant it schema creation or ownership.
+**Upgrading from the earlier provisioning script:** do not reuse an old copy.
+It transferred ownership and schema creation to `zplex_sync`; the current script
+deliberately refuses that state. Have the bootstrap administrator transfer only
+project ownership to `zplex_admin` and remove runtime schema `CREATE` first, then
+run the updated setup, migrations, and grants in that order. No live database
+ownership or grants change merely by updating these files.
 
 ## Metadata refresh (monthly)
 

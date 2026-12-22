@@ -569,12 +569,12 @@ ALTER MATERIALIZED VIEW movie_details_mv OWNER TO CURRENT_USER;
 
 CREATE OR REPLACE FUNCTION refresh_movie_details_mv()
     RETURNS void
-    SECURITY DEFINER
-    SET search_path = public
+    SECURITY INVOKER
+    SET search_path = pg_catalog, public, pg_temp
 AS
 $$
 BEGIN
-    REFRESH MATERIALIZED VIEW movie_details_mv;
+    REFRESH MATERIALIZED VIEW public.movie_details_mv;
 END;
 $$ LANGUAGE plpgsql;
 ALTER FUNCTION refresh_movie_details_mv() OWNER TO CURRENT_USER;
@@ -642,12 +642,12 @@ ALTER MATERIALIZED VIEW show_details_mv OWNER TO CURRENT_USER;
 
 CREATE OR REPLACE FUNCTION refresh_show_details_mv()
     RETURNS void
-    SECURITY DEFINER
-    SET search_path = public
+    SECURITY INVOKER
+    SET search_path = pg_catalog, public, pg_temp
 AS
 $$
 BEGIN
-    REFRESH MATERIALIZED VIEW show_details_mv;
+    REFRESH MATERIALIZED VIEW public.show_details_mv;
 END;
 $$ LANGUAGE plpgsql;
 ALTER FUNCTION refresh_show_details_mv() OWNER TO CURRENT_USER;
