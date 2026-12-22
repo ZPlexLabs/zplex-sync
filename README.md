@@ -94,7 +94,9 @@ The API migrations and Sync `003` each use one atomic SQL block; failures do not
 half-applied changes. Sync `003` retains an existing status column and recreates its
 query functions. Missing prerequisites still produce an error. If your editor has
 an aborted transaction, execute `ROLLBACK` before retrying the complete file.
-Do not rerun `setup-db.sql` on an existing catalog; it is the fresh-install baseline.
+`setup-db.sql` is the fresh-install catalog baseline. It runs atomically and refuses
+to run if any known catalog table, view, or function already exists, even if tables
+contain no rows. It never creates or alters API-owned tables.
 Provisioning and `scripts/migrate.sql` use psql commands and must run through psql,
 not a generic SQL editor. Afterwards, use the matching migration runner to record
 versions for manually applied changes. Existing objects must match the expected

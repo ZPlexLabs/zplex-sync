@@ -1,4 +1,22 @@
--- Consolidated latest schema (idempotent)
+-- First-install catalog baseline; existing catalog objects must never be rebuilt.
+DO $catalog_setup$
+BEGIN
+SET LOCAL search_path = public, pg_catalog;
+PERFORM pg_advisory_xact_lock(209151998);
+IF EXISTS (
+    SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+      AND relname IN ('files', 'movies', 'movie_casts', 'movie_crews', 'movie_external_links',
+        'genres', 'studios', 'shows', 'show_casts', 'show_crews', 'show_external_links',
+        'seasons', 'episodes', 'movie_details_mv', 'show_details_mv')
+) OR EXISTS (
+    SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+      AND proname IN ('delete_season_if_no_episodes', 'delete_show_if_no_seasons',
+        'delete_related_movie_data', 'delete_related_show_data', 'fetch_titles_for_today',
+        'search_media', 'count_media', 'refresh_movie_details_mv', 'refresh_show_details_mv',
+        'catalog_candidates', 'search_catalog_media', 'count_catalog_media')
+) THEN
+    RAISE EXCEPTION 'Catalog objects already exist. Use the migration pipeline; first-time setup never rebuilds existing objects.';
+END IF;
 
 -- Files
 CREATE TABLE IF NOT EXISTS files
@@ -654,3 +672,5 @@ ALTER FUNCTION refresh_show_details_mv() OWNER TO CURRENT_USER;
 
 -- Set parallel workers
 SET max_parallel_workers_per_gather = 4;
+END;
+$catalog_setup$;
