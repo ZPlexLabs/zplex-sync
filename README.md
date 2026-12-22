@@ -403,6 +403,7 @@ All placeholders in `src/main/resources/application.properties` are required tod
 ## Continuous integration
 
 Pull requests, including Renovate updates, and pushes to `main` run
-`./gradlew --no-daemon clean build shadowJar` on JDK 21. This builds the executable
-JAR and runs the Gradle test task; there are currently no tests in this repository.
-Verify behavior separately with a manual/dry run.
+`./gradlew --no-daemon clean build shadowJar` on Zulu JDK 21, matching the catalog
+workflow. CI validates the Gradle wrapper before building the executable JAR and
+running the test task; there are currently no tests in this repository. Verify
+behavior separately with a manual/dry run.
