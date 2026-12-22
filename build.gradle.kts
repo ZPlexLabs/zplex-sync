@@ -19,7 +19,7 @@ dependencies {
     val okhttpVersion = "5.5.1"
     val retrofitVersion = "3.0.0"
     val moshiVersion = "1.15.2"
-    val jedisVersion = "8.0.0"
+    val jedisVersion = "8.1.0"
 
     // Redis client for Java
     implementation("redis.clients:jedis:$jedisVersion")
