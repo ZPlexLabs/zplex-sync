@@ -1,6 +1,21 @@
-ALTER TABLE shows ADD COLUMN catalog_status text CHECK (catalog_status IN ('continuing', 'ended'));
+DO $migration$
+BEGIN
+SET LOCAL search_path = public, pg_catalog;
+PERFORM pg_advisory_xact_lock(209151998);
+IF NOT EXISTS (SELECT FROM pg_attribute
+    WHERE attrelid = to_regclass('public.users') AND attname = 'account_id' AND NOT attisdropped)
+THEN
+    RAISE EXCEPTION 'Apply API migration 002_auth_sessions.sql before catalog migration 003';
+END IF;
+ALTER TABLE shows ADD COLUMN IF NOT EXISTS catalog_status text;
+IF NOT EXISTS (SELECT FROM pg_constraint
+    WHERE conrelid = 'public.shows'::regclass AND conname = 'shows_catalog_status_check')
+THEN
+    ALTER TABLE shows ADD CONSTRAINT shows_catalog_status_check CHECK (catalog_status IN ('continuing', 'ended'));
+END IF;
+ALTER TABLE shows VALIDATE CONSTRAINT shows_catalog_status_check;
 
-CREATE FUNCTION catalog_candidates(
+CREATE OR REPLACE FUNCTION catalog_candidates(
     p_table text, p_studios int[], p_ratings text[], p_years int[], p_genres int[],
     p_sort text, p_include_nulls boolean, p_allowed_ratings text[],
     p_allow_unrated boolean, p_unrated_ratings text[], p_blacklist int[],
@@ -63,7 +78,7 @@ AS $$
           ), false) END);
 $$;
 
-CREATE FUNCTION search_catalog_media(
+CREATE OR REPLACE FUNCTION search_catalog_media(
     p_table text, p_studios int[], p_ratings text[], p_years int[], p_genres int[],
     p_sort text, p_direction text, p_include_nulls boolean, p_page int, p_limit int,
     p_allowed_ratings text[], p_allow_unrated boolean, p_unrated_ratings text[], p_blacklist int[],
@@ -87,7 +102,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION count_catalog_media(
+CREATE OR REPLACE FUNCTION count_catalog_media(
     p_table text, p_studios int[], p_ratings text[], p_years int[], p_genres int[],
     p_sort text, p_include_nulls boolean, p_allowed_ratings text[],
     p_allow_unrated boolean, p_unrated_ratings text[], p_blacklist int[],
@@ -101,3 +116,5 @@ AS $$
          p_allowed_ratings, p_allow_unrated, p_unrated_ratings, p_blacklist,
          p_query, p_status, p_playstate, p_account_id);
 $$;
+END;
+$migration$;

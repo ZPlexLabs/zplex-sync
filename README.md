@@ -77,6 +77,25 @@ or Sync changes. It adds shared count and search predicates for title matching,
 show status and account-scoped playstate without replacing the old functions.
 Existing shows start with unknown status until the next metadata refresh.
 
+#### Manual execution and retries
+
+The versioned SQL files can be rerun in dependency order. For an existing catalog,
+execute complete files in this order in a SQL editor:
+
+1. Sync `001_preserve_shared_studios.sql`, then `002_catalog_count_and_sort.sql`.
+2. API `001_api_baseline.sql`, `002_auth_sessions.sql`, then `003_watch_state_ownership.sql`.
+3. Sync `003_catalog_search_status_playstate.sql`.
+
+The API migrations and Sync `003` each use one atomic SQL block; failures do not leave
+half-applied changes. Sync `003` retains an existing status column and recreates its
+query functions. Missing prerequisites still produce an error. If your editor has
+an aborted transaction, execute `ROLLBACK` before retrying the complete file.
+Do not rerun `setup-db.sql` on an existing catalog; it is the fresh-install baseline.
+Provisioning and `scripts/migrate.sql` use psql commands and must run through psql,
+not a generic SQL editor. Afterwards, use the matching migration runner to record
+versions for manually applied changes. Existing objects must match the expected
+schema; rerunnability is not automatic repair of arbitrary schema differences.
+
 #### Provision the Sync database login
 
 Connect to the `zplex` database on PostgreSQL 19 as its administrator. Set `DB_HOST`,
