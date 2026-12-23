@@ -102,7 +102,7 @@ class IndexingService(
     private val redis by redisClient
     private val summary = SyncSummary()
 
-    operator fun invoke(): Boolean {
+    operator fun invoke() {
         try {
             SyncLog.phase("Plan Drive file changes")
             if (dryRun) tmdbRepository.getConnection().isReadOnly = true
@@ -118,7 +118,7 @@ class IndexingService(
             }
             if (dryRun) {
                 SyncLog.status("Dry run complete. No database or cache writes were made.")
-                return true
+                return
             }
 
             SyncLog.phase("Synchronize genres")
@@ -142,7 +142,7 @@ class IndexingService(
             updateFiltersCache()
             val completedAt = System.currentTimeMillis()
             redis.set("zplex:sync:last_completed_at_ms", completedAt.toString())
-            SyncLog.status("[SYNC] Filter caches and completion time published.")
+            SyncLog.status("Filter caches and completion time published.")
         } catch (e: Exception) {
             System.err.println("Sync result: FAILED")
             throw e
@@ -153,7 +153,7 @@ class IndexingService(
                 tmdbRepository.disconnect()
             }
         }
-        return summary.printResult()
+        summary.printResult()
     }
 
     private fun updateGenreList() {
@@ -230,7 +230,7 @@ class IndexingService(
     }
 
     private fun processMovies(driveFiles: List<File>) {
-        summary.begin(Phase.MOVIE_INDEX)
+        summary.begin(Phase.MOVIE_INDEX, driveFiles.size)
         driveFiles.forEach { file ->
             summary.title(Phase.MOVIE_INDEX, "${file.name} (${file.id})") {
                 val info = parseFileName(file) ?: return@title skip("invalid movie filename")
@@ -329,30 +329,27 @@ class IndexingService(
     }
 
     private fun processShows(showFiles: List<DrivePathFile>) {
-        summary.begin(Phase.SHOW_INDEX)
-        val candidates = showFiles.filter {
+        val showFolders = showFiles.filter {
             it.file.mimeType.startsWith("video/") ||
                 it.file.name.endsWith(".mkv", ignoreCase = true) ||
                 it.file.name.endsWith(".mp4", ignoreCase = true)
-        }
-        if (candidates.isEmpty()) return
+        }.groupBy { getShowFolderName(it) }.toSortedMap()
+        summary.begin(Phase.SHOW_INDEX, showFolders.size)
+        if (showFolders.isEmpty()) return
         val remoteShowFolders = driveRepository.getFiles(
             folderId = AppConfig.get("shows.folder"),
             foldersOnly = true
         )
 
-        candidates
-            .groupBy { getShowFolderName(it) }
-            .toSortedMap()
-            .forEach { (folder, files) ->
-                summary.title(Phase.SHOW_INDEX, folder) {
-                    val showFolder = parseShowFolderName(folder) ?: return@title skip("invalid show folder name")
-                    val episodeFiles = files.filter { isValidShowPath(it) }
-                    if (episodeFiles.isEmpty()) return@title skip("no videos in a season folder")
-                    if (episodeFiles.size != files.size) partial("some videos aren't in a season folder")
-                    processShow(showFolder, episodeFiles, remoteShowFolders)
-                }
+        showFolders.forEach { (folder, files) ->
+            summary.title(Phase.SHOW_INDEX, folder) {
+                val showFolder = parseShowFolderName(folder) ?: return@title skip("invalid show folder name")
+                val episodeFiles = files.filter { isValidShowPath(it) }
+                if (episodeFiles.isEmpty()) return@title skip("no videos in a season folder")
+                if (episodeFiles.size != files.size) partial("some videos aren't in a season folder")
+                processShow(showFolder, episodeFiles, remoteShowFolders)
             }
+        }
     }
 
     private fun SyncSummary.Title.processShow(showFolder: ShowInfo, files: List<DrivePathFile>, remoteShowFolders: List<File>) {
@@ -568,9 +565,9 @@ class IndexingService(
      * (ids and the linked Drive file are kept). Runs only with `--refresh-metadata`.
      */
     private fun refreshMoviesMetadata() {
-        summary.begin(Phase.MOVIE_REFRESH)
         println("Beginning movie metadata refresh...")
         val movies = tmdbRepository.getAllMovieFileIds()
+        summary.begin(Phase.MOVIE_REFRESH, movies.size)
         println("Number of movies to be refreshed: ${movies.size}")
 
         movies.forEach { (tmdbId, fileId) ->
@@ -590,9 +587,9 @@ class IndexingService(
      * Runs only with `--refresh-metadata`.
      */
     private fun refreshShowsMetadata() {
-        summary.begin(Phase.SHOW_REFRESH)
         println("Beginning show metadata refresh...")
         val shows = tmdbRepository.getAllShowModifiedTimes()
+        summary.begin(Phase.SHOW_REFRESH, shows.size)
         val seasonsByShow = tmdbRepository.getAllSeasonRefs().groupBy { it.showId }
         val episodesBySeason = tmdbRepository.getAllEpisodeRefs().groupBy { it.seasonId }
         println("Number of shows to be refreshed: ${shows.size}")

@@ -5,19 +5,22 @@ import zechs.zplex.sync.utils.SyncLog
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
-    if ("--public-logs" in args) SyncLog.usePublicOutput()
-    val profile = when {
-        args.contains("--dev") -> "dev"
-        else -> null
-    }
-    if (profile != null) {
-        System.setProperty("app.env", profile)
-    }
+    val refreshMetadata = "--refresh-metadata" in args
+    val dryRun = "--dry-run" in args
+    SyncLog.init(
+        publicLogs = "--public-logs" in args,
+        mode = when {
+            dryRun -> "dry-run"
+            refreshMetadata -> "refresh"
+            else -> "index"
+        }
+    )
+    if ("--dev" in args) System.setProperty("app.env", "dev")
     SyncLog.phase("Connect to the catalog database")
-    val complete = IndexingService(
-        refreshMetadata = "--refresh-metadata" in args,
-        dryRun = "--dry-run" in args,
+    IndexingService(
+        refreshMetadata = refreshMetadata,
+        dryRun = dryRun,
         allowLargeDeletions = "--allow-large-deletions" in args
     ).invoke()
-    exitProcess(if (complete) 0 else 2)
+    exitProcess(0)
 }

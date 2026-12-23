@@ -59,7 +59,7 @@ jobs:
           name: zplex-sync
           path: zplex-sync
 
-      - name: Run sync with public-safe logs
+      - name: Run sync
         run: java -jar zplex-sync/zplex-sync.jar --public-logs $SYNC_ARGS
         env:
           SYNC_ARGS: ${{ inputs.args }}
@@ -89,3 +89,8 @@ jobs:
           # APIs
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+
+          # Detailed private log (optional)
+          GRAFANA_LOKI_URL: ${{ secrets.GRAFANA_LOKI_URL }}
+          GRAFANA_LOKI_USER: ${{ secrets.GRAFANA_LOKI_USER }}
+          GRAFANA_LOKI_TOKEN: ${{ secrets.GRAFANA_LOKI_TOKEN }}

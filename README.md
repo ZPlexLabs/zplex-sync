@@ -301,12 +301,13 @@ expiry and may be absent before the first completed run. It is updated even if n
 individual titles were logged and skipped; a run that aborts before the cache update does not
 advance it, even if it already made partial database changes.
 
-The CLI prints per-phase counts for succeeded, skipped, failed and partially processed
-titles. `SUCCESS` and `SUCCESS_WITH_SKIPS` both exit with code 0; skipped titles are
-logged with their reasons but do not fail GitHub Actions on their own. If any title
-fails or is only partially processed, `PARTIAL` exits with code 2 after publishing
-caches and the completion timestamp. A fatal error aborts with code 1. The timestamp
-indicates publication, not that every title succeeded.
+The CLI prints how many titles each phase will process, progress every 10% (or 30 seconds), and
+per-phase counts for succeeded, skipped, failed and partially processed titles at the end.
+`SUCCESS`, `SUCCESS_WITH_SKIPS` and `PARTIAL` (some titles failed or were only partly indexed)
+all exit with code 0 after publishing caches and the completion timestamp; skipped, failed and
+partial titles raise a warning and are logged with their reasons in the detailed log. Only a
+fatal error fails the run (code 1). The timestamp indicates publication, not that every title
+succeeded.
 
 ## GitHub Actions workflows
 
@@ -327,12 +328,29 @@ after 60 days without repository activity.
 
 Signed-in GitHub users with read access to this public repository can
 [view and download workflow logs](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs).
-Both workflows use `--public-logs`: the sync prints phase names, aggregate file and title
-counts, and the final outcome, not titles, file names or IDs, connection details, raw exceptions,
-or library output. Skips produce a workflow warning without changing the exit status. Fatal
-failures report the phase and exception type. For per-title diagnostics or a detailed dry-run
-plan, run locally without `--public-logs` and keep that output private. This setting does not
-change logs from previous runs.
+Both workflows use `--public-logs`: the workflow log shows phase names, aggregate file and title
+counts, progress and the final outcome, not titles, file names or IDs, connection details, raw
+exceptions, or library output. Fatal failures report the phase and exception type. This setting
+does not change logs from previous runs.
+
+### Detailed log (Grafana Cloud Loki)
+
+The full output (titles, per-title reasons, stack traces) is streamed in batches every two
+seconds to [Grafana Cloud](https://grafana.com/pricing/) Loki when the `GRAFANA_LOKI_*`
+secrets are set; otherwise it's discarded under `--public-logs`. The free tier deletes logs
+automatically after 14 days. An upload failure prints a warning but never fails the sync.
+
+1. Create a free Grafana Cloud stack. Under **Connections → Data sources → grafanacloud-…-logs**,
+   copy the Loki URL (e.g. `https://logs-prod-…grafana.net`) and the numeric user.
+2. Create an access policy token with the `logs:write` scope (**Administration → Cloud access
+   policies**).
+3. Add repository secrets `GRAFANA_LOKI_URL`, `GRAFANA_LOKI_USER` and `GRAFANA_LOKI_TOKEN`.
+4. Open **Explore** (or **Drilldown → Logs**) in Grafana and query the selector printed at the
+   start of the workflow log, e.g. `{service_name="zplex-sync", run_id="<run id>-<attempt>"}`.
+   Labels: `service_name`, `run_id`, and `mode` (`index`, `refresh` or `dry-run`).
+
+The same variables also work for local runs (`run_id` is then `local-<epoch ms>`), where the
+output is printed to the console as well.
 
 ## Configuration
 
@@ -372,6 +390,9 @@ All placeholders in `src/main/resources/application.properties` are required tod
 | `ZPLEX_CACHE_PASSWORD` | Yes | Redis/Valkey password. |
 | `OMDB_API_KEY` | Yes | OMDB API key for metadata enrichment. |
 | `TMDB_API_KEY` | Yes | TMDB API key for metadata enrichment. |
+| `GRAFANA_LOKI_URL` | No | Grafana Cloud Loki URL for the [detailed log](#detailed-log-grafana-cloud-loki). |
+| `GRAFANA_LOKI_USER` | No | Grafana Cloud Loki numeric user. |
+| `GRAFANA_LOKI_TOKEN` | No | Access policy token with `logs:write`. |
 
 ## Tech stack
 
