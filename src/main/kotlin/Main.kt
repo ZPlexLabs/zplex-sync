@@ -22,5 +22,6 @@ fun main(args: Array<String>) {
         dryRun = dryRun,
         allowLargeDeletions = "--allow-large-deletions" in args
     ).invoke()
+    SyncLog.finish()
     exitProcess(0)
 }

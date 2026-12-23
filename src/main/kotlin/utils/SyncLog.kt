@@ -25,6 +25,7 @@ internal object SyncLog {
         console = System.out
         this.verbose = verbose
         loki = LokiLogSink.fromEnv(mode, ::notice)
+        Runtime.getRuntime().addShutdownHook(Thread(::finish))
         // Library output never reaches the concise console; it's kept with the detailed log.
         System.setOut(PrintStream(LineOutputStream { detailed(Level.INFO, it, raw = true) }, true, Charsets.UTF_8))
         System.setErr(PrintStream(LineOutputStream { detailed(Level.WARN, it, raw = true) }, true, Charsets.UTF_8))
@@ -39,6 +40,16 @@ internal object SyncLog {
             sink != null -> status("Detailed log: Grafana Loki {service_name=\"zplex-sync\", run_id=\"${sink.runId}\"}")
             !verbose -> status("Detailed log: off (configure Grafana Loki, or pass --verbose locally).")
         }
+    }
+
+    /** Flushes the detailed log and reports whether all of it reached Grafana Loki. */
+    @Synchronized
+    fun finish() {
+        val report = loki?.close() ?: return
+        loki = null
+        val total = report.uploaded + report.dropped
+        if (report.dropped == 0) status("Detailed log: all $total entries uploaded to Grafana Loki.")
+        else notice("Detailed log: ${report.dropped} of $total entries could not be uploaded to Grafana Loki (${report.lastError}).")
     }
 
     fun phase(name: String) {

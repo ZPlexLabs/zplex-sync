@@ -394,9 +394,12 @@ this repository is public, and signed-in GitHub users with read access can
 
 When the three `GRAFANA_LOKI_*` variables are set, the detailed log is sent to
 [Grafana Cloud](https://grafana.com/pricing/) Loki in batches every two seconds, so you can
-watch a run live. Uploads are flushed on exit, including after a crash. If an upload fails,
-the sync prints a warning and carries on. The free tier deletes logs after 14 days, and the
-web UI works in desktop and mobile browsers.
+watch a run live. A batch that fails with a timeout, network error, HTTP 429 or 5xx is retried
+up to four times. Other errors, such as a wrong token, aren't retried. On exit, including after
+a crash, the sync spends up to a minute uploading what's left. The workflow log then ends with
+`Detailed log: all N entries uploaded`, or a warning with how many entries were lost and the
+last error. Upload problems never fail the sync. The free tier deletes logs after 14 days, and
+the web UI works in desktop and mobile browsers.
 
 1. Create a free Grafana Cloud account and stack.
 2. In Grafana, open **Connections → Data sources → grafanacloud-<stack>-logs**. Copy the URL
