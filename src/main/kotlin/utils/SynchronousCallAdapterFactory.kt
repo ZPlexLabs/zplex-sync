@@ -59,7 +59,7 @@ class SynchronousCallAdapterFactory(
     }
 
     private fun retry(provider: String, reason: String, attempt: Int, delayMs: Long) {
-        println("[WARN] $provider: $reason (attempt $attempt/$MAX_ATTEMPTS); retrying in ${delayMs}ms")
+        SyncLog.warn("$provider: $reason (attempt $attempt/$MAX_ATTEMPTS); retrying in ${delayMs}ms")
         try {
             sleep(delayMs)
         } catch (e: InterruptedException) {

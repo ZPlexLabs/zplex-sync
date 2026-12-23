@@ -39,7 +39,7 @@ class DatabaseConnector {
             password
         )
 
-        println("Connected to database at $host:$port (SSL required)")
+        SyncLog.info("Connected to PostgreSQL (SSL required)")
     }
 
     @Throws(SQLException::class)
@@ -47,8 +47,8 @@ class DatabaseConnector {
         connection?.let {
             if (!it.isClosed) {
                 it.close()
-                println("Disconnected from database")
+                SyncLog.info("Disconnected from PostgreSQL")
             }
-        } ?: println("No connection to close")
+        }
     }
 }

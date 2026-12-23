@@ -7,24 +7,23 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 
-/** Streams complete output lines to Grafana Loki in small batches. */
+/** Ships log entries to Grafana Loki in batches; one stream per level and phase. */
 internal class LokiLogSink private constructor(
     private val pushUrl: HttpUrl,
     private val credential: String,
     val runId: String,
     private val mode: String,
     private val onFailure: (String) -> Unit
-) : OutputStream() {
+) {
+    private class Entry(val timestampNs: Long, val level: String, val phase: String, val line: String)
+
     private val client = OkHttpClient.Builder().callTimeout(Duration.ofSeconds(20)).build()
-    private val partialLine = ByteArrayOutputStream()
-    private val queue = LinkedBlockingQueue<Pair<Long, String>>(MAX_QUEUED_LINES)
+    private val queue = LinkedBlockingQueue<Entry>(MAX_QUEUED_ENTRIES)
     private val pushLock = Any()
     private var lastTimestampNs = 0L
     private var failureReported = false
@@ -43,37 +42,22 @@ internal class LokiLogSink private constructor(
     }
 
     @Synchronized
-    override fun write(b: Int) {
-        if (b == '\n'.code) endLine() else partialLine.write(b)
-    }
-
-    @Synchronized
-    override fun write(b: ByteArray, off: Int, len: Int) {
-        for (i in off until off + len) write(b[i].toInt())
-    }
-
-    @Synchronized
-    private fun endLine() {
-        val line = partialLine.toString(Charsets.UTF_8).trimEnd('\r').take(MAX_LINE_LENGTH)
-        partialLine.reset()
+    fun log(level: String, phase: String, line: String) {
         // Loki orders entries by timestamp, so keep them strictly increasing.
         val timestampNs = maxOf(System.currentTimeMillis() * 1_000_000, lastTimestampNs + 1)
         lastTimestampNs = timestampNs
-        queue.offer(timestampNs to line)
+        queue.offer(Entry(timestampNs, level, phase, line.take(MAX_LINE_LENGTH)))
     }
 
-    override fun close() {
-        synchronized(this) {
-            if (closed) return
-            closed = true
-            if (partialLine.size() > 0) endLine()
-        }
+    fun close() {
+        if (closed) return
+        closed = true
         while (queue.isNotEmpty()) if (!pushQueued()) break
     }
 
     private fun pushQueued(): Boolean = synchronized(pushLock) {
-        val batch = ArrayList<Pair<Long, String>>(MAX_BATCH_LINES)
-        queue.drainTo(batch, MAX_BATCH_LINES)
+        val batch = ArrayList<Entry>(MAX_BATCH_ENTRIES)
+        queue.drainTo(batch, MAX_BATCH_ENTRIES)
         if (batch.isEmpty()) return true
         val error = try {
             client.newCall(
@@ -88,24 +72,33 @@ internal class LokiLogSink private constructor(
         }
         if (error != null && !failureReported) {
             failureReported = true
-            onFailure("Detailed log upload to Grafana Loki failed ($error); some lines may be missing.")
+            onFailure("Detailed log upload to Grafana Loki failed ($error); some entries may be missing.")
         }
         error == null
     }
 
-    private fun payload(batch: List<Pair<Long, String>>) = buildString {
-        append("""{"streams":[{"stream":{"service_name":"zplex-sync","mode":""")
-        appendJson(mode)
-        append(""","run_id":""")
-        appendJson(runId)
-        append("""},"values":[""")
-        batch.forEachIndexed { index, (timestampNs, line) ->
-            if (index > 0) append(',')
-            append("[\"").append(timestampNs).append("\",")
-            appendJson(line)
-            append(']')
+    private fun payload(batch: List<Entry>) = buildString {
+        append("""{"streams":[""")
+        batch.groupBy { it.level to it.phase }.entries.forEachIndexed { streamIndex, (labels, entries) ->
+            if (streamIndex > 0) append(',')
+            append("""{"stream":{"service_name":"zplex-sync","run_id":""")
+            appendJson(runId)
+            append(""","mode":""")
+            appendJson(mode)
+            append(""","level":""")
+            appendJson(labels.first)
+            append(""","phase":""")
+            appendJson(labels.second)
+            append("""},"values":[""")
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) append(',')
+                append("[\"").append(entry.timestampNs).append("\",")
+                appendJson(entry.line)
+                append(']')
+            }
+            append("]}")
         }
-        append("]}]}")
+        append("]}")
     }
 
     private fun StringBuilder.appendJson(value: String) {
@@ -114,6 +107,8 @@ internal class LokiLogSink private constructor(
             when {
                 c == '"' -> append("\\\"")
                 c == '\\' -> append("\\\\")
+                c == '\n' -> append("\\n")
+                c == '\t' -> append("\\t")
                 c < ' ' -> append("\\u%04x".format(c.code))
                 else -> append(c)
             }
@@ -123,9 +118,9 @@ internal class LokiLogSink private constructor(
 
     companion object {
         private const val FLUSH_INTERVAL_MS = 2_000L
-        private const val MAX_BATCH_LINES = 1_000
-        private const val MAX_QUEUED_LINES = 100_000
-        private const val MAX_LINE_LENGTH = 16_384
+        private const val MAX_BATCH_ENTRIES = 1_000
+        private const val MAX_QUEUED_ENTRIES = 100_000
+        private const val MAX_LINE_LENGTH = 65_536
         private const val PUSH_PATH = "/loki/api/v1/push"
         private val JSON = "application/json".toMediaType()
 

@@ -8,7 +8,7 @@ fun main(args: Array<String>) {
     val refreshMetadata = "--refresh-metadata" in args
     val dryRun = "--dry-run" in args
     SyncLog.init(
-        publicLogs = "--public-logs" in args,
+        verbose = "--verbose" in args,
         mode = when {
             dryRun -> "dry-run"
             refreshMetadata -> "refresh"

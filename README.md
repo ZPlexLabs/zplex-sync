@@ -11,6 +11,44 @@ Google Drive ──▶ zplex-sync ──▶ PostgreSQL (catalog)
    TMDB/OMDB ──▶ (enrich)   ──▶ Redis/Valkey (filter caches, RedisJSON)
 ```
 
+## Setup
+
+1. **Services and keys.**
+   - A Google Cloud service account with the Drive API enabled. Share the movies and shows
+     folders with its email (read access is enough).
+   - TMDB and OMDB API keys.
+   - PostgreSQL 19 with TLS.
+   - Redis/Valkey with RedisJSON and TLS.
+2. **Drive layout.** The sync only picks up names in these formats:
+   - Movies: `Title (Year) [tmdbId].mkv` (or `.mp4`) directly in the movies folder.
+   - Shows: `Title (Year) [tmdbId]/Season N/<name containing S01E02>.mkv` in the shows folder.
+
+   Anything else is skipped with its reason in the [detailed log](#logging).
+3. **Database.** Create the `zplex` database and its logins by hand
+   ([Database users and permissions](#database-users-and-permissions-postgresql-19)). Then
+   run **Database - 1. Set up catalog** once and, after the API schema exists,
+   **Database - 2. Migrate catalog** ([Database lifecycle](#database-lifecycle-and-github-actions)).
+4. **Repository secrets** (**Settings → Secrets and variables → Actions**):
+
+   | Secrets | Used by | Required |
+   |---------|---------|----------|
+   | `ZPLEX_DATABASE_HOST`, `ZPLEX_DATABASE_PORT` | all workflows | Yes |
+   | `ZPLEX_DATABASE_ADMIN_USER`, `ZPLEX_DATABASE_ADMIN_PASSWORD` | database setup/migrate | Yes |
+   | `ZPLEX_DATABASE_USERNAME`, `ZPLEX_DATABASE_PASSWORD` | sync/refresh | Yes |
+   | `GOOGLE_DRIVE_CLIENT_EMAIL`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_PRIVATE_KEY_ID`, `GOOGLE_DRIVE_PRIVATE_KEY_PKCS8` | sync/refresh | Yes |
+   | `MOVIES_FOLDER`, `SHOWS_FOLDER` | sync/refresh | Yes |
+   | `TMDB_API_KEY`, `OMDB_API_KEY` | sync/refresh | Yes |
+   | `ZPLEX_CACHE_HOST`, `ZPLEX_CACHE_PORT`, `ZPLEX_CACHE_USERNAME`, `ZPLEX_CACHE_PASSWORD` | sync/refresh | Yes |
+   | `GRAFANA_LOKI_URL`, `GRAFANA_LOKI_USER`, `GRAFANA_LOKI_TOKEN` | sync/refresh | No — [detailed log](#grafana-cloud-loki-optional) |
+
+5. **Check the plan locally.** With the same values exported as environment variables, run
+   `java -jar build/libs/zplex-sync.jar --dry-run --verbose`. It lists the files that would be
+   inserted, updated or deleted without writing anything.
+6. **Run the sync.** Run **Catalog - Sync Drive changes** from the **Actions** tab. Metadata
+   refresh runs monthly on its own ([workflows](#github-actions-workflows)).
+7. **Optional: [Grafana Cloud Loki](#grafana-cloud-loki-optional).** Without it, the pipeline
+   only shows the summary, so you can't see which titles were skipped or failed, or why.
+
 ## How it runs
 
 ```bash
@@ -28,10 +66,13 @@ java -jar build/libs/zplex-sync.jar --refresh-metadata
 
 # Preview file reconciliation without writing to PostgreSQL or Redis
 java -jar build/libs/zplex-sync.jar --dry-run
+
+# Also print the detailed log (titles, reasons, stack traces) to the console; local runs only
+java -jar build/libs/zplex-sync.jar --dry-run --verbose
 ```
 
 Both libraries are planned before any writes. The dry run lists file-level candidates
-for insertion, timestamp updates and deletion; it does not verify metadata or refresh
+for insertion, timestamp updates and deletion in the [detailed log](#logging) (use `--verbose`); it does not verify metadata or refresh
 caches. A normal run stops if a library would lose every existing file, at least 100
 files, or at least 10 files and 25% of the library. Inspect a dry run first, then use
 `--allow-large-deletions` only if those deletions are intentional.
@@ -313,8 +354,8 @@ succeeded.
 
 | Workflow | File | Triggers | Runs |
 | --- | --- | --- | --- |
-| `Sync media catalog` | `.github/workflows/build_run.yml` | manual (daily cron kept commented out) | indexing only |
-| `Refresh catalog metadata` | `.github/workflows/refresh_metadata.yml` | monthly cron `0 3 1 * *` (1st, 03:00 UTC) + manual | indexing, then `--refresh-metadata` |
+| `Catalog - Sync Drive changes` | `.github/workflows/build_run.yml` | manual (daily cron kept commented out) | indexing only |
+| `Catalog - Refresh metadata (monthly)` | `.github/workflows/refresh_metadata.yml` | monthly cron `0 3 1 * *` (1st, 03:00 UTC) + manual | indexing, then `--refresh-metadata` |
 
 Both call the reusable `.github/workflows/sync.yml` (build the jar, then run it with the
 repository secrets), so build steps and secrets live in one place. Each can be turned off on its
@@ -326,31 +367,65 @@ the database at the same time.
 GitHub only runs schedules from the default branch, and disables them in public repositories
 after 60 days without repository activity.
 
-Signed-in GitHub users with read access to this public repository can
+## Logging
+
+The sync writes two logs:
+
+| Log | Contents | Where it goes |
+|-----|----------|---------------|
+| **Summary** | Phase headers, file plan counts, how many titles each phase will process, progress every 10% (or 30 s), final per-phase counts, the result, warnings, and the phase and exception type of a fatal failure. No titles, file names, Drive IDs, connection details, exception messages or library output. | Always printed to the console, which is the GitHub Actions log. |
+| **Detailed** | The summary, plus one outcome line per title (`succeeded`, `skipped`, `partial` or `failed`, with reasons; shows include season, episode and file counts). Also: per-file plan lines (updates and deletes, plus inserts in a dry run), metadata retries, database and cache maintenance, full stack traces, and library output. | [Grafana Cloud Loki](#grafana-cloud-loki-optional) when configured, and the console with `--verbose`. Otherwise it's dropped. |
+
+Detailed entries have a level:
+
+- `info`: normal progress.
+- `warn`: skipped or partial titles, retries, unparseable names.
+- `error`: failed titles, rolled-back transactions, fatal errors.
+
+With `--verbose`, the console prints them as `HH:mm:ss LEVEL message`.
+
+**Without Grafana, pipeline runs only keep the summary.** The GitHub log won't show which
+titles were skipped, partial or failed, the reasons, or the stack trace of a fatal error. To see
+them, run the same command locally with `--verbose`. Never add `--verbose` to a workflow:
+this repository is public, and signed-in GitHub users with read access can
 [view and download workflow logs](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs).
-Both workflows use `--public-logs`: the workflow log shows phase names, aggregate file and title
-counts, progress and the final outcome, not titles, file names or IDs, connection details, raw
-exceptions, or library output. Fatal failures report the phase and exception type. This setting
-does not change logs from previous runs.
 
-### Detailed log (Grafana Cloud Loki)
+### Grafana Cloud Loki (optional)
 
-The full output (titles, per-title reasons, stack traces) is streamed in batches every two
-seconds to [Grafana Cloud](https://grafana.com/pricing/) Loki when the `GRAFANA_LOKI_*`
-secrets are set; otherwise it's discarded under `--public-logs`. The free tier deletes logs
-automatically after 14 days. An upload failure prints a warning but never fails the sync.
+When the three `GRAFANA_LOKI_*` variables are set, the detailed log is sent to
+[Grafana Cloud](https://grafana.com/pricing/) Loki in batches every two seconds, so you can
+watch a run live. Uploads are flushed on exit, including after a crash. If an upload fails,
+the sync prints a warning and carries on. The free tier deletes logs after 14 days, and the
+web UI works in desktop and mobile browsers.
 
-1. Create a free Grafana Cloud stack. Under **Connections → Data sources → grafanacloud-…-logs**,
-   copy the Loki URL (e.g. `https://logs-prod-…grafana.net`) and the numeric user.
-2. Create an access policy token with the `logs:write` scope (**Administration → Cloud access
-   policies**).
-3. Add repository secrets `GRAFANA_LOKI_URL`, `GRAFANA_LOKI_USER` and `GRAFANA_LOKI_TOKEN`.
-4. Open **Explore** (or **Drilldown → Logs**) in Grafana and query the selector printed at the
-   start of the workflow log, e.g. `{service_name="zplex-sync", run_id="<run id>-<attempt>"}`.
-   Labels: `service_name`, `run_id`, and `mode` (`index`, `refresh` or `dry-run`).
+1. Create a free Grafana Cloud account and stack.
+2. In Grafana, open **Connections → Data sources → grafanacloud-<stack>-logs**. Copy the URL
+   (e.g. `https://logs-prod-012.grafana.net`) and the numeric **User**.
+3. Under **Administration → Users and access → Cloud access policies**, create a policy with
+   the `logs:write` scope, then add a token to it.
+4. Add the repository secrets `GRAFANA_LOKI_URL`, `GRAFANA_LOKI_USER` and `GRAFANA_LOKI_TOKEN`.
+   For local runs, export the same names.
+5. Start a sync. Its first line prints the Loki selector for the run. Open **Explore** (or
+   **Drilldown → Logs**) and choose the `grafanacloud-<stack>-logs` data source.
 
-The same variables also work for local runs (`run_id` is then `local-<epoch ms>`), where the
-output is printed to the console as well.
+Each entry has these labels:
+
+- `service_name`: always `zplex-sync`.
+- `run_id`: `<GitHub run id>-<attempt>`, or `local-<epoch ms>` for local runs.
+- `mode`: `index`, `refresh` or `dry-run`.
+- `level`: `info`, `warn` or `error`.
+- `phase`: for example `index-shows`.
+
+Useful queries:
+
+| Query | Shows |
+|-------|-------|
+| `{service_name="zplex-sync", run_id="123456789-1"}` | One run. |
+| `{service_name="zplex-sync", level=~"warn\|error"}` | Problems across all runs. |
+| `{service_name="zplex-sync", phase="index-shows"} \|= "partial"` | Partly indexed shows. |
+
+Credentials and connection details aren't logged. The detailed log does contain titles and
+Drive file names and IDs, so keep access to the Grafana stack private.
 
 ## Configuration
 
@@ -390,7 +465,7 @@ All placeholders in `src/main/resources/application.properties` are required tod
 | `ZPLEX_CACHE_PASSWORD` | Yes | Redis/Valkey password. |
 | `OMDB_API_KEY` | Yes | OMDB API key for metadata enrichment. |
 | `TMDB_API_KEY` | Yes | TMDB API key for metadata enrichment. |
-| `GRAFANA_LOKI_URL` | No | Grafana Cloud Loki URL for the [detailed log](#detailed-log-grafana-cloud-loki). |
+| `GRAFANA_LOKI_URL` | No | Grafana Cloud Loki URL for the [detailed log](#grafana-cloud-loki-optional). |
 | `GRAFANA_LOKI_USER` | No | Grafana Cloud Loki numeric user. |
 | `GRAFANA_LOKI_TOKEN` | No | Access policy token with `logs:write`. |
 

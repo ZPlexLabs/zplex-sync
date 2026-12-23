@@ -1,74 +1,95 @@
 package zechs.zplex.sync.utils
 
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.io.PrintStream
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
+/**
+ * Two audiences: [phase], [status] and [notice] form the concise, public-safe console log;
+ * [info], [warn] and [error] form the detailed log (titles, reasons, stack traces), which goes
+ * to Grafana Loki when configured and to the console only with `--verbose`.
+ */
 internal object SyncLog {
+    private enum class Level { INFO, WARN, ERROR }
+
     private val inGitHubActions = System.getenv("GITHUB_ACTIONS") == "true"
-    private var publicOutput: PrintStream? = null
+    private val clock = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private var console: PrintStream = System.out
+    private var verbose = false
+    private var loki: LokiLogSink? = null
     private var phase = "startup"
 
-    /**
-     * With [publicLogs], only [status] lines reach the console; everything else, like the full
-     * output without it, also goes to Grafana Loki when configured.
-     */
-    fun init(publicLogs: Boolean, mode: String) {
-        val console = System.out
-        if (publicLogs) publicOutput = console
-        val loki = LokiLogSink.fromEnv(mode, ::warning)
-        val detailedOutput = when {
-            publicLogs -> loki ?: OutputStream.nullOutputStream()
-            loki != null -> TeeOutputStream(console, loki)
-            else -> null
+    fun init(verbose: Boolean, mode: String) {
+        console = System.out
+        this.verbose = verbose
+        loki = LokiLogSink.fromEnv(mode, ::notice)
+        // Library output never reaches the concise console; it's kept with the detailed log.
+        System.setOut(PrintStream(LineOutputStream { detailed(Level.INFO, it, raw = true) }, true, Charsets.UTF_8))
+        System.setErr(PrintStream(LineOutputStream { detailed(Level.WARN, it, raw = true) }, true, Charsets.UTF_8))
+        Thread.currentThread().uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, failure ->
+            error("Sync failed during $phase", failure)
+            val message = "Sync failed during $phase (${failure.javaClass.simpleName})."
+            console.println(if (inGitHubActions) "::error::$message" else "[ERROR] $message")
+            status("Sync result: FAILED")
         }
-        if (detailedOutput != null) {
-            val stream = PrintStream(detailedOutput, true, Charsets.UTF_8)
-            System.setOut(stream)
-            System.setErr(stream)
-        }
-        if (publicLogs) {
-            Thread.currentThread().uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, error ->
-                error.printStackTrace()
-                val message = "Sync failed during $phase (${error.javaClass.simpleName})."
-                console.println(if (inGitHubActions) "::error::$message" else "[ERROR] $message")
-                console.println("Sync result: FAILED")
-            }
-        }
+        val sink = loki
         when {
-            loki != null -> status("Detailed log: Grafana Loki {service_name=\"zplex-sync\", run_id=\"${loki.runId}\"}")
-            publicLogs -> status("Detailed log: not configured; set the GRAFANA_LOKI_* secrets to keep it.")
+            sink != null -> status("Detailed log: Grafana Loki {service_name=\"zplex-sync\", run_id=\"${sink.runId}\"}")
+            !verbose -> status("Detailed log: off (configure Grafana Loki, or pass --verbose locally).")
         }
     }
 
     fun phase(name: String) {
         phase = name
-        status("")
+        console.println()
         status("▶ $name")
     }
 
     fun status(message: String) {
-        publicOutput?.println(message)
-        println(message)
+        console.println(message)
+        loki?.log("info", phaseLabel(), message)
     }
 
-    fun warning(message: String) {
-        status(if (publicOutput != null && inGitHubActions) "::warning::$message" else "[WARN] $message")
+    /** A public warning: a workflow annotation in GitHub Actions. */
+    fun notice(message: String) {
+        console.println(if (inGitHubActions) "::warning::$message" else "[WARN] $message")
+        loki?.log("warn", phaseLabel(), message)
     }
 
-    private class TeeOutputStream(private val first: OutputStream, private val second: OutputStream) : OutputStream() {
+    fun info(message: String) = detailed(Level.INFO, message)
+
+    fun warn(message: String, cause: Throwable? = null) = detailed(Level.WARN, withCause(message, cause))
+
+    fun error(message: String, cause: Throwable? = null) = detailed(Level.ERROR, withCause(message, cause))
+
+    private fun withCause(message: String, cause: Throwable?) =
+        if (cause == null) message else "$message\n${cause.stackTraceToString().trimEnd()}"
+
+    private fun detailed(level: Level, message: String, raw: Boolean = false) {
+        loki?.log(level.name.lowercase(), phaseLabel(), message)
+        if (!verbose) return
+        if (raw) console.println(message)
+        else console.println("${LocalTime.now().format(clock)} ${level.name.padEnd(5)} $message")
+    }
+
+    private fun phaseLabel() = phase.lowercase().replace(' ', '-')
+
+    /** Turns captured byte output back into lines. */
+    private class LineOutputStream(private val onLine: (String) -> Unit) : OutputStream() {
+        private val buffer = ByteArrayOutputStream()
+
+        @Synchronized
         override fun write(b: Int) {
-            first.write(b)
-            second.write(b)
+            if (b != '\n'.code) return buffer.write(b)
+            onLine(buffer.toString(Charsets.UTF_8).trimEnd('\r'))
+            buffer.reset()
         }
 
+        @Synchronized
         override fun write(b: ByteArray, off: Int, len: Int) {
-            first.write(b, off, len)
-            second.write(b, off, len)
-        }
-
-        override fun flush() {
-            first.flush()
-            second.flush()
+            for (i in off until off + len) write(b[i].toInt())
         }
     }
 }

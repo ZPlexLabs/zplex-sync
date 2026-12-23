@@ -34,7 +34,6 @@ import zechs.zplex.sync.utils.TmdbApiKeyInterceptor
 import zechs.zplex.sync.utils.ext.nullIfNA
 import zechs.zplex.sync.utils.ext.nullIfNAOrElse
 import java.text.SimpleDateFormat
-import java.time.LocalDateTime
 import java.util.Date
 import java.util.Locale
 
@@ -113,7 +112,7 @@ class IndexingService(
                 .map { it.first }
             if (blockedLibraries.isNotEmpty()) {
                 val message = "Large deletion plan for ${blockedLibraries.joinToString()}; verify the Drive folders first."
-                if (dryRun || !allowLargeDeletions) SyncLog.warning(message)
+                if (dryRun || !allowLargeDeletions) SyncLog.notice(message)
                 if (!dryRun && !allowLargeDeletions) error("Inspect a dry run before using --allow-large-deletions.")
             }
             if (dryRun) {
@@ -123,29 +122,21 @@ class IndexingService(
 
             SyncLog.phase("Synchronize genres")
             updateGenreList()
-            println()
             SyncLog.phase("Index movies")
             indexMovies(movies)
-            println()
             SyncLog.phase("Index shows")
             indexShows(shows)
-            println()
             if (refreshMetadata) {
                 SyncLog.phase("Refresh movie metadata")
                 refreshMoviesMetadata()
-                println()
-                SyncLog.phase("Refresh show metadata")
+                    SyncLog.phase("Refresh show metadata")
                 refreshShowsMetadata()
-                println()
-            }
+                }
             SyncLog.phase("Publish filter caches and completion time")
             updateFiltersCache()
             val completedAt = System.currentTimeMillis()
             redis.set("zplex:sync:last_completed_at_ms", completedAt.toString())
             SyncLog.status("Filter caches and completion time published.")
-        } catch (e: Exception) {
-            System.err.println("Sync result: FAILED")
-            throw e
         } finally {
             try {
                 if (redisClient.isInitialized()) redis.close()
@@ -157,47 +148,40 @@ class IndexingService(
     }
 
     private fun updateGenreList() {
-        println("Beginning genre synchronization...")
-        try {
-            val existingGenres = tmdbRepository.getAllGenres()
-            val movieGenres = tmdbApi.getMovieGenres().genres
-            val showGenres = tmdbApi.getShowGenres().genres
+        val existingGenres = tmdbRepository.getAllGenres()
+        val movieGenres = tmdbApi.getMovieGenres().genres
+        val showGenres = tmdbApi.getShowGenres().genres
 
-            // Eliminate existing genres
-            val newMovieGenres = movieGenres.filter { movieGenre ->
-                existingGenres.none { existingGenre -> existingGenre.id == movieGenre.id }
-            }
-
-            val newShowGenres = showGenres.filter { showGenre ->
-                existingGenres.none { existingGenre -> existingGenre.id == showGenre.id }
-            }
-
-            if (newMovieGenres.isEmpty() && newShowGenres.isEmpty()) {
-                println("No new genres found.")
-                return
-            }
-
-            // Prepare 3 lists
-            val uniqueMovieGenres = newMovieGenres.filter { movieGenre ->
-                showGenres.none { showGenre -> showGenre.id == movieGenre.id }
-            }
-
-            val uniqueShowGenres = newShowGenres.filter { showGenre ->
-                movieGenres.none { movieGenre -> movieGenre.id == showGenre.id }
-            }
-
-            val commonGenres = newMovieGenres.filter { movieGenre ->
-                showGenres.any { showGenre -> showGenre.id == movieGenre.id }
-            }
-
-            tmdbRepository.batchAddGenres(uniqueMovieGenres, "movie")
-            tmdbRepository.batchAddGenres(uniqueShowGenres, "show")
-            tmdbRepository.batchAddGenres(commonGenres, "both")
-        } catch (e: Exception) {
-            println("Error updating genre list: ${e.message}")
-            throw e
+        // Eliminate existing genres
+        val newMovieGenres = movieGenres.filter { movieGenre ->
+            existingGenres.none { existingGenre -> existingGenre.id == movieGenre.id }
         }
-        println("Genre synchronization ended.")
+
+        val newShowGenres = showGenres.filter { showGenre ->
+            existingGenres.none { existingGenre -> existingGenre.id == showGenre.id }
+        }
+
+        if (newMovieGenres.isEmpty() && newShowGenres.isEmpty()) {
+            SyncLog.info("No new genres")
+            return
+        }
+
+        // Prepare 3 lists
+        val uniqueMovieGenres = newMovieGenres.filter { movieGenre ->
+            showGenres.none { showGenre -> showGenre.id == movieGenre.id }
+        }
+
+        val uniqueShowGenres = newShowGenres.filter { showGenre ->
+            movieGenres.none { movieGenre -> movieGenre.id == showGenre.id }
+        }
+
+        val commonGenres = newMovieGenres.filter { movieGenre ->
+            showGenres.any { showGenre -> showGenre.id == movieGenre.id }
+        }
+
+        tmdbRepository.batchAddGenres(uniqueMovieGenres, "movie")
+        tmdbRepository.batchAddGenres(uniqueShowGenres, "show")
+        tmdbRepository.batchAddGenres(commonGenres, "both")
     }
 
     private fun planMovies(): FileReconciliation<File> {
@@ -219,14 +203,9 @@ class IndexingService(
     }
 
     private fun indexMovies(plan: FileReconciliation<File>) {
-        try {
-            println("Beginning indexing movies...")
-            applyFileChanges(plan)
-            processMovies(plan.newFiles)
-            refreshMoviesView()
-        } finally {
-            println("Ended indexing movies")
-        }
+        applyFileChanges(plan)
+        processMovies(plan.newFiles)
+        refreshMoviesView()
     }
 
     private fun processMovies(driveFiles: List<File>) {
@@ -244,13 +223,11 @@ class IndexingService(
         val connection = tmdbRepository.getConnection()
         connection.prepareStatement(sql).use { statement ->
             statement.execute()
-            println("Materialized view 'movie_details_mv' refreshed successfully at ${LocalDateTime.now()}")
+            SyncLog.info("Refreshed materialized view movie_details_mv")
         }
     }
 
     private fun insertNewMovie(videoFile: Info, driveFile: File) {
-        println("New movie: ${videoFile.name}, inserting into the database.")
-
         val movie = buildMovie(videoFile.tmdbId, videoFile.fileId)
         val file = DriveFile(
             id = videoFile.fileId,
@@ -298,15 +275,10 @@ class IndexingService(
     }
 
     private fun indexShows(plan: FileReconciliation<DrivePathFile>) {
-        try {
-            println("Beginning indexing shows...")
-            applyFileChanges(plan)
-            syncModifiedTime()
-            processShows(plan.newFiles)
-            refreshShowsView()
-        } finally {
-            println("Ended indexing shows")
-        }
+        applyFileChanges(plan)
+        syncModifiedTime()
+        processShows(plan.newFiles)
+        refreshShowsView()
     }
 
     private fun syncModifiedTime() {
@@ -324,7 +296,6 @@ class IndexingService(
                 updateTheseShows.add(dbShow.copy(modifiedTime = remoteFolder.modifiedTime.value))
             }
         }
-        println("[DATABASE EXECUTION] ${updateTheseShows.size} shows need to be updated.")
         tmdbRepository.updateShowsModifiedTime(updateTheseShows)
     }
 
@@ -361,7 +332,8 @@ class IndexingService(
         val show = createShow(tvResponse, omdbResponse, driveShowFolder.modifiedTime.value)
         val (seasons, episodes, driveFiles) = processSeasonsAndEpisodes(tvResponse, omdbResponse, files, showFolder.tmdbId)
         if (episodes.isEmpty()) return fail("no episodes could be matched")
-        upsertShowData(show, seasons, episodes, driveFiles)
+        val newSeasons = upsertShowData(show, seasons, episodes, driveFiles)
+        detail = "$newSeasons new seasons, ${episodes.size} episodes, ${driveFiles.size} files"
     }
 
     private fun refreshShowsView() {
@@ -369,7 +341,7 @@ class IndexingService(
         val connection = tmdbRepository.getConnection()
         connection.prepareStatement(sql).use { statement ->
             statement.execute()
-            println("Materialized view 'shows_details_mv' refreshed successfully at ${LocalDateTime.now()}")
+            SyncLog.info("Refreshed materialized view shows_details_mv")
         }
     }
 
@@ -506,14 +478,12 @@ class IndexingService(
         seasons: Set<Season>,
         episodes: Set<Episode>,
         files: Set<DriveFile>
-    ) {
+    ): Int {
         val databaseSeasons = tmdbRepository.getAllSeasonIds()
         val seasonsToInsert = seasons.filter { season -> databaseSeasons.none { it == season.id } }
 
-        println("[DATABASE EXECUTION] Inserting show: ${show.title}")
-        println("[DATABASE EXECUTION] ${seasonsToInsert.size} seasons, ${episodes.size} episodes, and ${files.size} files to be inserted.")
         tmdbRepository.upsertShow(show, seasonsToInsert.toList(), episodes.toList(), files.toList())
-        println()
+        return seasonsToInsert.size
     }
 
     private fun createShow(
@@ -565,16 +535,14 @@ class IndexingService(
      * (ids and the linked Drive file are kept). Runs only with `--refresh-metadata`.
      */
     private fun refreshMoviesMetadata() {
-        println("Beginning movie metadata refresh...")
         val movies = tmdbRepository.getAllMovieFileIds()
         summary.begin(Phase.MOVIE_REFRESH, movies.size)
-        println("Number of movies to be refreshed: ${movies.size}")
 
         movies.forEach { (tmdbId, fileId) ->
             summary.title(Phase.MOVIE_REFRESH, "TMDB $tmdbId") {
                 val movie = buildMovie(tmdbId, fileId)
-                if (tmdbRepository.refreshMovie(movie)) println("[REFRESH] Movie: ${movie.title} ($tmdbId)")
-                else fail("database transaction rolled back")
+                name = "${movie.title} [$tmdbId]"
+                if (!tmdbRepository.refreshMovie(movie)) fail("database transaction rolled back")
             }
         }
 
@@ -587,12 +555,10 @@ class IndexingService(
      * Runs only with `--refresh-metadata`.
      */
     private fun refreshShowsMetadata() {
-        println("Beginning show metadata refresh...")
         val shows = tmdbRepository.getAllShowModifiedTimes()
         summary.begin(Phase.SHOW_REFRESH, shows.size)
         val seasonsByShow = tmdbRepository.getAllSeasonRefs().groupBy { it.showId }
         val episodesBySeason = tmdbRepository.getAllEpisodeRefs().groupBy { it.seasonId }
-        println("Number of shows to be refreshed: ${shows.size}")
 
         shows.forEach { (tmdbId, modifiedTime) ->
             summary.title(Phase.SHOW_REFRESH, "TMDB $tmdbId") {
@@ -659,7 +625,7 @@ class IndexingService(
         if (!tmdbRepository.refreshShow(tmdbId, tvResponse.catalogStatus(), show, seasons, episodes)) {
             return fail("database transaction rolled back")
         }
-        println("[REFRESH] Show: $showName ($tmdbId) - ${seasons.size} seasons, ${episodes.size} episodes")
+        detail = "${seasons.size} seasons, ${episodes.size} episodes"
     }
 
     private fun updateFiltersCache() {
@@ -677,52 +643,52 @@ class IndexingService(
         val commonShowGenres = tmdbRepository.getCommonShowGenres()
         val key = "commonShowGenres"
         redis.jsonSet(key, gson.toJson(commonShowGenres.map { mapOf("id" to it.id, "name" to it.name) }))
-        println("[REDIS] Updated Show Genres: ${commonShowGenres.size} items")
+        SyncLog.info("Filter cache: show genres = ${commonShowGenres.size}")
     }
 
     private fun updateShowStudiosCache() {
         val commonShowStudios = tmdbRepository.getCommonShowStudios()
         val key = "commonShowStudios"
         redis.jsonSet(key, gson.toJson(commonShowStudios.map { mapOf("id" to it.first, "name" to it.second) }))
-        println("[REDIS] Updated Show Studios: ${commonShowStudios.size} items")
+        SyncLog.info("Filter cache: show studios = ${commonShowStudios.size}")
     }
 
     private fun updateShowParentalRatingsCache() {
         val ratings = tmdbRepository.getCommonShowParentalRatings()
         val (added, removed) = updateListCache("commonShowParentalRatings", ratings)
-        println("[REDIS] Updated Show Parental Ratings: ${ratings.size} items, Added: $added, Removed: $removed")
+        SyncLog.info("Filter cache: show parental ratings = ${ratings.size} (+$added/-$removed)")
     }
 
     private fun updateShowYearsCache() {
         val years = tmdbRepository.getCommonShowYears()
         val (added, removed) = updateListCache("commonShowYears", years)
-        println("[REDIS] Updated Show Years: ${years.size} items, Added: $added, Removed: $removed")
+        SyncLog.info("Filter cache: show years = ${years.size} (+$added/-$removed)")
     }
 
     private fun updateMovieGenresCache() {
         val commonMovieGenres = tmdbRepository.getCommonMovieGenres()
         val key = "commonMovieGenres"
         redis.jsonSet(key, gson.toJson(commonMovieGenres.map { mapOf("id" to it.id, "name" to it.name) }))
-        println("[REDIS] Updated Movie Genres: ${commonMovieGenres.size} items")
+        SyncLog.info("Filter cache: movie genres = ${commonMovieGenres.size}")
     }
 
     private fun updateMovieStudiosCache() {
         val commonMovieStudios = tmdbRepository.getCommonMovieStudios()
         val key = "commonMovieStudios"
         redis.jsonSet(key, gson.toJson(commonMovieStudios.map { mapOf("id" to it.first, "name" to it.second) }))
-        println("[REDIS] Updated Movie Studios: ${commonMovieStudios.size} items")
+        SyncLog.info("Filter cache: movie studios = ${commonMovieStudios.size}")
     }
 
     private fun updateMovieParentalRatingsCache() {
         val ratings = tmdbRepository.getCommonMovieParentalRatings()
         val (added, removed) = updateListCache("commonMovieParentalRatings", ratings)
-        println("[REDIS] Updated Movie Parental Ratings: ${ratings.size} items, Added: $added, Removed: $removed")
+        SyncLog.info("Filter cache: movie parental ratings = ${ratings.size} (+$added/-$removed)")
     }
 
     private fun updateMovieYearsCache() {
         val years = tmdbRepository.getCommonMovieYears()
         val (added, removed) = updateListCache("commonMovieYears", years)
-        println("[REDIS] Updated Movie Years: ${years.size} items, Added: $added, Removed: $removed")
+        SyncLog.info("Filter cache: movie years = ${years.size} (+$added/-$removed)")
     }
 
     private fun updateListCache(key: String, list: List<Any>): Pair<Int, Int> {
@@ -749,8 +715,7 @@ class IndexingService(
                 ShowInfo(name, year.toInt(), tmdbId.toInt())
             } else null
         } catch (e: Exception) {
-            println("parseShowFolderName Error parsing file name: $folderName")
-            e.printStackTrace()
+            SyncLog.warn("Could not parse show folder name: $folderName", e)
             null
         }
     }
@@ -761,8 +726,7 @@ class IndexingService(
             val matchResult = pattern.matchEntire(seasonFolderName)
             matchResult?.groups?.get(1)?.value?.toInt()
         } catch (e: Exception) {
-            println("parseSeasonFolder Error parsing file name: $seasonFolderName")
-            e.printStackTrace()
+            SyncLog.warn("Could not parse season folder name: $seasonFolderName", e)
             null
         }
     }
@@ -776,8 +740,7 @@ class IndexingService(
                 EpisodeInfo(season.toInt(), episode.toInt())
             }
         } catch (e: IndexOutOfBoundsException) {
-            println("parseEpisodeFile No match found for $fileName")
-            e.printStackTrace()
+            SyncLog.warn("Could not parse episode file name: $fileName", e)
         }
         return null
     }
@@ -796,8 +759,7 @@ class IndexingService(
                 Info(name, year.toInt(), tmdbId.toInt(), driveFile.getSize(), driveFile.name, driveFile.id)
             } else null
         } catch (e: Exception) {
-            println("Error parsing file name: ${driveFile.name}")
-            e.printStackTrace()
+            SyncLog.warn("Could not parse movie file name: ${driveFile.name}", e)
             null
         }
     }

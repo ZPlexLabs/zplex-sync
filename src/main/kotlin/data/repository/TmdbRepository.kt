@@ -1,6 +1,7 @@
 package zechs.zplex.sync.data.repository
 
 import com.google.api.services.drive.model.File
+import zechs.zplex.sync.utils.SyncLog
 import zechs.zplex.sync.data.local.Database
 import zechs.zplex.sync.data.local.FileDao
 import zechs.zplex.sync.data.local.MovieDao
@@ -61,12 +62,12 @@ class TmdbRepository(
     }
 
     fun batchAddGenres(genres: List<Genre>, type: String) {
+        if (genres.isEmpty()) return
         val connection = getConnection()
         var insertGenreStmt: PreparedStatement? = null
         try {
-            println("Transaction started.")
             connection.autoCommit = false // Start transaction
-            println("Inserting ${genres.size} genres for $type into the database.")
+            SyncLog.info("Adding ${genres.size} $type genre(s)")
 
             val insertGenreSQL = """
             INSERT INTO genres (id, name, type) 
@@ -85,7 +86,6 @@ class TmdbRepository(
             }
             insertGenreStmt.executeBatch()
             connection.commit()
-            println("Transaction committed successfully")
         } catch (e: SQLException) {
             rollback(connection, e)
             throw e
@@ -93,7 +93,7 @@ class TmdbRepository(
             try {
                 insertGenreStmt?.close()
             } catch (ex: SQLException) {
-                ex.printStackTrace()
+                SyncLog.warn("Could not close a database statement", ex)
             } finally {
                 if (!connection.isClosed) connection.autoCommit = true
             }
@@ -119,15 +119,14 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving row count of table \"$tableName\" : ${e.message}")
+            SyncLog.warn("Could not count rows of $tableName", e)
         }
         return rowCount
     }
 
     private fun displayStatistics() {
         val connection = getConnection()
-        println("Movies: ${getTableRowCount(connection, "movies")}")
-        println("Shows: ${getTableRowCount(connection, "shows")}")
+        SyncLog.info("Catalog before sync: ${getTableRowCount(connection, "movies")} movies, ${getTableRowCount(connection, "shows")} shows")
     }
 
     override fun upsertMovie(movie: Movie, file: DriveFile) {
@@ -141,9 +140,7 @@ class TmdbRepository(
         var insertExternalLinkStmt: PreparedStatement? = null
 
         try {
-            println("Transaction started.")
             connection.autoCommit = false // Start transaction
-            println("Inserting ${movie.title} with file id ${file.id} into the database.")
 
             // ======= INSERT files =======
             val insertFileSQL = """
@@ -264,7 +261,6 @@ class TmdbRepository(
             insertExternalLinkStmt.executeBatch()
             connection.commit()
 
-            println("Transaction committed successfully")
         } catch (e: Exception) {
             rollback(connection, e)
             throw e
@@ -277,7 +273,7 @@ class TmdbRepository(
                 insertCrewStmt?.close()
                 insertExternalLinkStmt?.close()
             } catch (ex: SQLException) {
-                ex.printStackTrace()
+                SyncLog.warn("Could not close a database statement", ex)
             } finally {
                 if (!connection.isClosed) connection.autoCommit = true
             }
@@ -326,7 +322,7 @@ class TmdbRepository(
             }
             updateStatement.executeBatch()
             connection.commit()
-            println("Updated ${files.size} files")
+            SyncLog.info("Updated size/modified time of ${files.size} file(s)")
         } catch (e: SQLException) {
             rollback(connection, e)
             throw SQLException("Unable to update file timestamps and sizes", e)
@@ -334,7 +330,7 @@ class TmdbRepository(
             try {
                 updateStatement?.close()
             } catch (ex: SQLException) {
-                ex.printStackTrace()
+                SyncLog.warn("Could not close a database statement", ex)
             }
             if (!connection.isClosed) connection.autoCommit = true
         }
@@ -353,10 +349,8 @@ class TmdbRepository(
         var insertEpisodeStmt: PreparedStatement? = null
 
         try {
-            println("Transaction started.")
             connection.autoCommit = false // Start a transaction
 
-            println("Inserting ${show.title} with ${seasons.size} seasons and ${episodes.size} episodes into the database.")
 
             // ======= INSERT files =======
             val insertFileSQL = """
@@ -551,7 +545,6 @@ class TmdbRepository(
             }
 
             connection.commit()
-            println("Transaction committed successfully")
         } catch (e: Exception) {
             rollback(connection, e)
             throw e
@@ -566,7 +559,7 @@ class TmdbRepository(
                 insertCrewStmt?.close()
                 insertExternalLinkStmt?.close()
             } catch (ex: SQLException) {
-                ex.printStackTrace()
+                SyncLog.warn("Could not close a database statement", ex)
             } finally {
                 if (!connection.isClosed) connection.autoCommit = true
             }
@@ -610,7 +603,7 @@ class TmdbRepository(
             }
             updateStatement.executeBatch()
             connection.commit()
-            println("Updated ${shows.size} shows")
+            SyncLog.info("Updated modified time of ${shows.size} show(s)")
         } catch (e: SQLException) {
             rollback(connection, e)
             throw SQLException("Unable to update show timestamps", e)
@@ -618,7 +611,7 @@ class TmdbRepository(
             try {
                 updateStatement?.close()
             } catch (ex: SQLException) {
-                ex.printStackTrace()
+                SyncLog.warn("Could not close a database statement", ex)
             }
             if (!connection.isClosed) connection.autoCommit = true
         }
@@ -825,7 +818,7 @@ class TmdbRepository(
                 }
             }
         } catch (e: SQLException) {
-            println("Error occurred while retrieving episode by id: ${e.message}")
+            SyncLog.warn("Could not read file $id", e)
         }
         return null
     }
@@ -837,9 +830,9 @@ class TmdbRepository(
                 statement.setString(1, id)
                 statement.executeUpdate()
             }
-            println("File deleted: $id")
+            SyncLog.info("Deleted file $id")
         } catch (e: SQLException) {
-            println("Error occurred while deleting file: ${e.message}")
+            SyncLog.warn("Could not delete file $id", e)
         }
     }
 
@@ -1039,7 +1032,7 @@ class TmdbRepository(
             true
         } catch (e: Exception) {
             rollback(connection, e)
-            println("[ERROR] Transaction rolled back: ${e.message}")
+            SyncLog.error("Transaction rolled back", e)
             false
         } finally {
             if (!connection.isClosed) connection.autoCommit = true
@@ -1171,7 +1164,7 @@ class TmdbRepository(
                 }
                 statement.executeBatch()
             }
-            println("Deleted ${deleteIds.size} files")
+            SyncLog.info("Deleted ${deleteIds.size} file(s) missing from Drive")
         } catch (e: SQLException) {
             throw SQLException("Unable to delete missing files", e)
         }

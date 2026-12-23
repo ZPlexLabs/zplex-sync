@@ -16,16 +16,14 @@ internal data class FileReconciliation<T>(
             (missingFiles.size == existingCount || missingFiles.size >= 100 ||
                 (missingFiles.size >= 10 && missingFiles.size * 4L >= existingCount))
 
-    fun printSummary(library: String, showFiles: Boolean, asFile: (T) -> File) {
+    fun printSummary(library: String, listInserts: Boolean, asFile: (T) -> File) {
         SyncLog.status("$library file plan: ${newFiles.size} to insert, ${modifiedFiles.size} to update, ${missingFiles.size} to delete")
         if (missingSizeCount > 0) {
             SyncLog.status("$library: Drive omitted size for $missingSizeCount indexed files; keeping stored sizes")
         }
-        if (showFiles) {
-            newFiles.forEach { println("  INSERT ${asFile(it).name} (${asFile(it).id})") }
-            modifiedFiles.forEach { println("  UPDATE ${it.name} (${it.id})") }
-            missingFiles.forEach { println("  DELETE ${it.name} (${it.id})") }
-        }
+        if (listInserts) newFiles.forEach { SyncLog.info("$library plan: insert ${asFile(it).name} (${asFile(it).id})") }
+        modifiedFiles.forEach { SyncLog.info("$library plan: update ${it.name} (${it.id})") }
+        missingFiles.forEach { SyncLog.info("$library plan: delete ${it.name} (${it.id})") }
     }
 
     companion object {

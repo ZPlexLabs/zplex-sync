@@ -17,10 +17,13 @@ internal class SyncSummary {
 
     enum class Outcome { SUCCEEDED, SKIPPED, FAILED, PARTIAL }
 
-    class Title {
+    class Title(var name: String) {
         internal var outcome = Outcome.SUCCEEDED
             private set
         internal val reasons = mutableListOf<String>()
+
+        /** Extra context for the outcome line, e.g. how many episodes were written. */
+        var detail: String? = null
 
         fun skip(reason: String) = record(Outcome.SKIPPED, reason)
         fun fail(reason: String) = record(Outcome.FAILED, reason)
@@ -47,7 +50,7 @@ internal class SyncSummary {
     }
 
     fun title(phase: Phase, id: String, work: Title.() -> Unit) {
-        val result = Title()
+        val result = Title(id)
         try {
             result.work()
         } catch (e: Exception) {
@@ -55,10 +58,21 @@ internal class SyncSummary {
         }
         val outcomes = counts.getOrPut(phase) { mutableMapOf() }
         outcomes.merge(result.outcome, 1, Int::plus)
-        if (result.outcome != Outcome.SUCCEEDED) {
-            println("[${result.outcome}] ${phase.label}: $id - ${result.reasons.joinToString("; ")}")
-        }
+        logOutcome(phase, result)
         reportProgress(phase, outcomes)
+    }
+
+    private fun logOutcome(phase: Phase, title: Title) {
+        val line = buildString {
+            append(phase.label).append(' ').append(title.outcome.name.lowercase()).append(": ").append(title.name)
+            title.detail?.let { append(" (").append(it).append(')') }
+            if (title.reasons.isNotEmpty()) append(" - ").append(title.reasons.joinToString("; "))
+        }
+        when (title.outcome) {
+            Outcome.SUCCEEDED -> SyncLog.info(line)
+            Outcome.SKIPPED, Outcome.PARTIAL -> SyncLog.warn(line)
+            Outcome.FAILED -> SyncLog.error(line)
+        }
     }
 
     /** Public-safe progress every 10% or 30 seconds, whichever comes first. */
@@ -91,8 +105,8 @@ internal class SyncSummary {
         }
         val skipped = counts.values.sumOf { it[Outcome.SKIPPED] ?: 0 }
         val incomplete = counts.values.sumOf { (it[Outcome.FAILED] ?: 0) + (it[Outcome.PARTIAL] ?: 0) }
-        if (skipped > 0) SyncLog.warning("$skipped title(s) skipped; reasons are in the detailed log.")
-        if (incomplete > 0) SyncLog.warning("$incomplete title(s) failed or were partly indexed; reasons are in the detailed log.")
+        if (skipped > 0) SyncLog.notice("$skipped title(s) skipped; reasons are in the detailed log.")
+        if (incomplete > 0) SyncLog.notice("$incomplete title(s) failed or were partly indexed; reasons are in the detailed log.")
         SyncLog.status("Sync result: $result")
     }
 
